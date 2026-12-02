@@ -569,6 +569,20 @@ mod tests {
         let result = engine.append("kodekkusu").unwrap();
         assert_eq!(result.suggestions[0].text, "検証専用語");
         engine.clear();
+        // A word registered for only the start of the reading must not turn the first
+        // candidate into a partial conversion of the sentence.
+        let result = engine.append("kodekkusuwotsukau").unwrap();
+        assert_eq!(
+            result.suggestions[0].corresponding_count,
+            result.hiragana.chars().count() as i32,
+            "{:?}",
+            result.suggestions[0]
+        );
+        assert!(result
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.text.starts_with("検証専用語")));
+        engine.clear();
         let result = engine.append("kode").unwrap();
         assert!(result
             .suggestions

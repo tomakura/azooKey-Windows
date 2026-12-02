@@ -445,8 +445,13 @@ func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: 
     // Keep predictions separate from conversions so live preview never completes untyped text.
     let limit = max(1, min(100, (config["max_candidates"] as? Int) ?? 16))
     let predictions = Array(converted.predictionResults.prefix(predictionOnly ? limit : max(0, limit - 1)))
+    // A word registered for only the start of the reading follows the best whole conversion,
+    // so registering a short word cannot turn every longer input into a partial conversion.
+    let exact = registered.filter { $0.data.first?.ruby == katakana }
+    let partial = registered.filter { $0.data.first?.ruby != katakana }
+    let normal = exact + converted.mainResults.prefix(1) + partial + converted.mainResults.dropFirst()
     let candidates = predictionOnly ? predictions.map { ($0, true) }
-        : (registered + converted.mainResults).prefix(limit - predictions.count).map { ($0, false) }
+        : normal.prefix(limit - predictions.count).map { ($0, false) }
             + predictions.map { ($0, true) }
     var result: [FFICandidate] = []
     var seen: Set<String> = []
