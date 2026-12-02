@@ -21,7 +21,8 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & ../scripts/prepare-swift-dependency.ps1
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    swift build -c release
+    # MSVC 14.52+ STL rejects the Clang bundled with Swift 6.3.2 (STL1000); headers are only imported.
+    swift build -c release -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location
