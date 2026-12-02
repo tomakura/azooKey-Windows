@@ -69,7 +69,7 @@
   {"id":"mixed-03","category":"mixed","reading":"","raw_input":"slackdehenshinshita","answers":["slackで返信した","Slackで返信した"]},
   {"id":"mixed-04","category":"mixed","reading":"","raw_input":"chromewokidousuru","answers":["chromeを起動する","Chromeを起動する"]},
   {"id":"mixed-05","category":"mixed","reading":"","raw_input":"excelnofairuwohiraku","answers":["excelのファイルを開く","Excelのファイルを開く"]},
-  {"id":"mixed-06","category":"mixed","reading":"","raw_input":"iphonewokaikaeta","answers":["iphoneを買い替えた","iPhoneを買い替えた"]},
+  {"id":"mixed-06","category":"mixed","reading":"","raw_input":"iphonewokaikaeta","answers":["iphoneを買い替えた","iPhoneを買い替えた","iphoneを買い換えた","iPhoneを買い換えた"]},
   {"id":"mixed-07","category":"mixed","reading":"","raw_input":"serverwosaikidousuru","answers":["serverを再起動する"]},
   {"id":"mixed-08","category":"mixed","reading":"","raw_input":"meetingnojikanwokimeru","answers":["meetingの時間を決める"]},
   {"id":"mixed-09","category":"mixed","reading":"","raw_input":"youtubededougawomiru","answers":["youtubeで動画を見る","YouTubeで動画を見る"]},
