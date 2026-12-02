@@ -241,9 +241,9 @@ public func initialize(
     let path = String(cString: path)
     execURL = URL(filePath: path)
     config["runtimeUseZenzai"] = use_zenzai
-    if case .failure(let error) = MixedInput.dictionary {
-        return _strdup("Failed to load English dictionary: \(error)")!
-    }
+    // Build the English word index while the kana-kanji dictionary and model load.
+    // The static initializer runs once; the check below waits for it if it is still running.
+    DispatchQueue.global(qos: .userInitiated).async { _ = MixedInput.dictionary }
 
     let error = load_config()
     if error.pointee != 0 { return error }
@@ -260,6 +260,9 @@ public func initialize(
     composingText.insertAtCursorPosition("a", inputStyle: .roman2kana)
     _ = converter?.requestCandidates(composingText, options: getOptions())
     composingText = ComposingText()
+    if case .failure(let error) = MixedInput.dictionary {
+        return _strdup("Failed to load English dictionary: \(error)")!
+    }
     return _strdup("")!
 }
 
