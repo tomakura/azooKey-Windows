@@ -120,7 +120,7 @@ cargo make build --release
 ```
 配布版は`--release`でビルドしてください。CPU、CUDA、Vulkan用のazooKey/llama.cpp b4846 DLLをそれぞれ`llama_cpu`、`llama_cuda`、`llama_vulkan`へ配置し、CPU版の`llama.lib`を`server-swift`へ配置します。`zenz.gguf`もリポジトリ直下へ配置してください。取得元と手順は`.github/workflows/actions.yml`を参照してください。
 
-`cargo make`のSwiftビルドでは、固定した変換器リビジョンへ`server-swift/patches/windows-gpu-layers.patch`を適用します。Swiftを直接ビルドする場合も、`swift package resolve`後に`scripts/prepare-swift-dependency.ps1`を実行してください。パッチの競合や別リビジョンを検出した場合は停止します。
+`cargo make`のSwiftビルドでは、固定した変換器リビジョンへ`server-swift/patches`内のパッチを名前順に適用します。Swiftを直接ビルドする場合も、`swift package resolve`後に`scripts/prepare-swift-dependency.ps1`を実行してください。パッチの競合や別リビジョンを検出した場合は停止します。
 
 `build/release`に実行ファイル、辞書、モデル、Swiftランタイムとハッシュ一覧が格納され、`build/azookey-setup.exe`が生成されます。`pwsh -ExecutionPolicy Bypass -File scripts/verify-safe.ps1`で安全な検証を実行できます。
 
