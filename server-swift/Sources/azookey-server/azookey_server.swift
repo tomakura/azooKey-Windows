@@ -71,9 +71,19 @@ func emojiDictionaryURL() -> URL {
     return directory.appendingPathComponent("emoji_all_E15.1.txt", isDirectory: false)
 }
 
-func zenzaiMode(context: String) -> ConvertRequestOptions.ZenzaiMode {
+/// Zenzai writes the prompt and the candidate into one 512-token batch without a bounds check,
+/// at about one token per character. The reading counts twice (input and candidate); 128 tokens
+/// stay reserved for tags, the 25-character profile, and user dictionary notes. Left context gets
+/// only what remains, and a reading that cannot fit skips Zenzai instead of overrunning the batch.
+func zenzaiContextLength(reading: String) -> Int? {
+    let remaining = 512 - 128 - 2 * reading.count
+    return remaining < 0 ? nil : min(128, remaining)
+}
+
+func zenzaiMode(context: String, reading: String) -> ConvertRequestOptions.ZenzaiMode {
     guard (config["runtimeUseZenzai"] as? Bool) ?? true,
-          (config["enable"] as? Bool) ?? false else {
+          (config["enable"] as? Bool) ?? false,
+          let contextLength = zenzaiContextLength(reading: reading) else {
         return .off
     }
 
@@ -90,15 +100,15 @@ func zenzaiMode(context: String) -> ConvertRequestOptions.ZenzaiMode {
             .init(
                 profile: combinedProfile.isEmpty ? nil : combinedProfile,
                 leftSideContext: context.isEmpty ? nil : context,
-                // The default is 40 characters; matches the client's 128 UTF-16 unit window.
-                maxLeftSideContextLength: 128,
+                // The converter's default is 40; the client sends up to 128 UTF-16 units.
+                maxLeftSideContextLength: contextLength,
                 enableAlignmentSeparator: true
             )
         )
     )
 }
 
-func getOptions(context: String = "", predictionOnly: Bool = false) -> ConvertRequestOptions {
+func getOptions(context: String = "", reading: String = "", predictionOnly: Bool = false) -> ConvertRequestOptions {
     let emojiURL = emojiURL
     return ConvertRequestOptions(
         N_best: max(1, min(32, (config["max_candidates"] as? Int) ?? 16)),
@@ -113,7 +123,7 @@ func getOptions(context: String = "", predictionOnly: Bool = false) -> ConvertRe
         textReplacer: .init(emojiDataProvider: { emojiURL }),
         specialCandidateProviders: ((config["dynamic_candidates"] as? Bool) ?? true)
             ? KanaKanjiConverter.defaultSpecialCandidateProviders : [],
-        zenzaiMode: predictionOnly && !((config["live_conversion"] as? Bool) ?? false) ? .off : zenzaiMode(context: context),
+        zenzaiMode: predictionOnly && !((config["live_conversion"] as? Bool) ?? false) ? .off : zenzaiMode(context: context, reading: reading),
         preloadDictionary: true,
         experimentalZenzaiPredictiveInput: (!predictionOnly || ((config["live_conversion"] as? Bool) ?? false)) && ((config["zenzai_prediction"] as? Bool) ?? false)
             && ((config["prediction"] as? Bool) ?? true),
@@ -429,7 +439,7 @@ public func get_snapshot_candidates(input: UnsafePointer<CChar>, rawInput: Unsaf
 func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: Bool, normalOnly: Bool = false) -> UnsafeMutablePointer<UnsafeMutablePointer<FFICandidate>?> {
     let hiragana = composingText.convertTarget
     let contextString = (config["context"] as? String) ?? ""
-    var options = getOptions(context: contextString, predictionOnly: predictionOnly)
+    var options = getOptions(context: contextString, reading: hiragana, predictionOnly: predictionOnly)
     if normalOnly {
         options.requireJapanesePrediction = .disabled
         options.experimentalZenzaiPredictiveInput = false

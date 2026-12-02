@@ -777,6 +777,14 @@ mod tests {
                 "{status}"
             );
             eprintln!("Zenzai real inference: {status}");
+            // A long reading with the full context window must stay within Zenzai's
+            // 512-token batch instead of overrunning it.
+            let context = "日本語入力の動作を確認しています。".repeat(8);
+            for count in [14, 16, 20] {
+                let reading = "きょうはいいてんきですね".repeat(count);
+                let result = engine.convert(reading, "", &context, false).unwrap();
+                assert!(!result.suggestions.is_empty());
+            }
             engine.clear();
         }
     }
