@@ -1,0 +1,17 @@
+diff --git a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzCandidateEvaluator.swift b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzCandidateEvaluator.swift
+index e28b25d..0f14161 100644
+--- a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzCandidateEvaluator.swift
++++ b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzCandidateEvaluator.swift
+@@ -54,7 +54,11 @@ struct ZenzCandidateEvaluator {
+         }
+         let prevPrompt = context.previousEvaluationPromptTokens()
+ 
+-        let candidateTokens = context.encode(candidateTextForEvaluation, addBOS: false, addEOS: false)
++        // A candidate that ends the input must also end where the model ends the sentence.
++        // Without EOS no token after the candidate is checked, so a prefix of the model's
++        // output passes: "遊" for "あそぶ" in "子供と公園で遊", or "故障下" for "こしょうした".
++        let endsInput = candidateTextForEvaluation == candidate.text
++        let candidateTokens = context.encode(candidateTextForEvaluation, addBOS: false, addEOS: endsInput)
+         let addressedTokens: [llama_token]
+         if prevPrompt == promptTokens, !requestRichCandidates {
+             var prefix = ""

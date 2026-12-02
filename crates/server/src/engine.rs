@@ -785,6 +785,12 @@ mod tests {
                 let result = engine.convert(reading, "", &context, false).unwrap();
                 assert!(!result.suggestions.is_empty());
             }
+            // The last inference must not leave a reused candidate unchecked: it showed
+            // "子供と公園で遊" until the model had to confirm where the sentence ends.
+            let result = engine
+                .convert("こどもとこうえんであそぶ".into(), "", "", false)
+                .unwrap();
+            assert_eq!(result.suggestions[0].text, "子供と公園で遊ぶ");
             engine.clear();
         }
     }
