@@ -90,6 +90,8 @@ func zenzaiMode(context: String) -> ConvertRequestOptions.ZenzaiMode {
             .init(
                 profile: combinedProfile.isEmpty ? nil : combinedProfile,
                 leftSideContext: context.isEmpty ? nil : context,
+                // The default is 40 characters; matches the client's 128 UTF-16 unit window.
+                maxLeftSideContextLength: 128,
                 enableAlignmentSeparator: true
             )
         )
@@ -358,7 +360,7 @@ public func commit_candidate(reading: UnsafePointer<CChar>, text: UnsafePointer<
 }
 
 /// Whether the text before the current input ends with the previously committed text.
-/// The context holds at most 64 UTF-16 units, so a longer commit is matched by its tail.
+/// The context holds at most 128 UTF-16 units, so a longer commit is matched by its tail.
 func continuesCommittedText(_ context: String, _ committed: String) -> Bool {
     !committed.isEmpty && context.hasSuffix(committed.suffix(16))
 }

@@ -162,12 +162,12 @@ impl TextServiceFactory {
                         preceding_range.Collapse(cookie, TF_ANCHOR_START)?;
                         preceding_range.ShiftStart(
                             cookie,
-                            -64,
+                            -(CONTEXT_UNITS as i32),
                             &mut preceding_range_shifted,
                             &halt_cond,
                         )?;
 
-                        let mut pchtext = [0u16; 64];
+                        let mut pchtext = [0u16; CONTEXT_UNITS];
                         let mut pcch = 0;
                         preceding_range.GetText(
                             cookie,
@@ -201,6 +201,10 @@ impl TextServiceFactory {
         Ok(())
     }
 }
+
+/// Zenzai reads up to 128 characters of left context; a clue farther back than the
+/// converter's default 40 characters still disambiguates homophones.
+const CONTEXT_UNITS: usize = 128;
 
 fn preceding_text(units: &[u16]) -> Result<String> {
     // A bounded UTF-16 range may start in the middle of a surrogate pair.
