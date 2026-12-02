@@ -37,7 +37,7 @@ enum MixedInput {
     // Product names absent from a general spelling dictionary. Written independently.
     static let products: Set<String> = [
         "adobe", "amazon", "android", "azookey", "chatgpt", "chrome", "docker",
-        "firefox", "github", "gitlab", "google", "javascript", "linux", "microsoft",
+        "firefox", "github", "gitlab", "google", "ipad", "iphone", "javascript", "linux", "microsoft",
         "netflix", "openai", "slack", "spotify", "typescript", "ubuntu", "vscode",
         "youtube",
     ]

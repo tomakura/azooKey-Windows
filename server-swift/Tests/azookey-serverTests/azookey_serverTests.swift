@@ -52,6 +52,9 @@ import KanaKanjiConverterModule
         ("pythonnobug", "pythonのbug"),
         ("kyouhagithub", "きょうはgithub"),
         ("soshitegithub", "そしてgithub"),
+        // Absent from SCOWL, so "phone" alone used to leave "い" before it.
+        ("iphonewokaikaeta", "iphoneをかいかえた"),
+        ("ipadnoapuri", "ipadのあぷり"),
         // A final single "n" waits for the next stroke, as in plain romaji input.
         ("opushon", "おぷしょn"),
         ("opusyon", "おぷしょn"),
