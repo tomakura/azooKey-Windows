@@ -153,9 +153,14 @@ enum MixedInput {
 
     /// Explicit conversion ends the input, so a final "n" reads as "ん" like in other IMEs.
     /// The separator applies the input table's own rule and leaves retained English intact.
+    /// The client edits its own copy of the reading by surface count, so a table rule that would
+    /// change the length (or a cursor away from the end) leaves the input unfinished.
     static func finish(_ text: inout ComposingText) {
-        guard let last = text.input.last, last.piece != .compositionSeparator else { return }
-        text.insertAtCursorPosition([.init(piece: .compositionSeparator, inputStyle: last.inputStyle)])
+        guard let last = text.input.last, last.piece != .compositionSeparator,
+              text.convertTargetCursorPosition == text.convertTarget.count else { return }
+        var finished = text
+        finished.insertAtCursorPosition([.init(piece: .compositionSeparator, inputStyle: last.inputStyle)])
+        if finished.convertTarget.count == text.convertTarget.count { text = finished }
     }
 
     static func raw(_ text: ComposingText) -> String {

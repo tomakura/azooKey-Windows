@@ -432,6 +432,9 @@ public func get_snapshot_candidates(input: UnsafePointer<CChar>, rawInput: Unsaf
         converterLastDataCleared = true
     }
     MixedInput.update(&composingText, raw: next, style: raw.isEmpty ? .direct : inputStyle)
+    // Finish only for this request; later edits continue from the typed strokes.
+    let typed = composingText
+    defer { composingText = typed }
     if !predictionOnly { MixedInput.finish(&composingText) }
     return collect_candidates(lengthPtr: lengthPtr, predictionOnly: predictionOnly, normalOnly: !predictionOnly)
 }

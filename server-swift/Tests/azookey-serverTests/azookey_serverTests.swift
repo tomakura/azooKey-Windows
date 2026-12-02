@@ -43,6 +43,23 @@ import KanaKanjiConverterModule
     }
 }
 
+/// The client shrinks its own copy of the reading by surface count, so finishing must not
+/// change the length even when a custom table maps the separator to more characters.
+@Test func finishKeepsTheReadingLength() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tsv")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try "n\tn\nka\tか\nn{composition-separator}\tんあ\n".write(to: url, atomically: true, encoding: .utf8)
+    InputStyleManager.registerInputStyle(table: try InputStyleManager.loadTable(from: url), for: "finish-test")
+    let style = InputStyle.mapped(id: .tableName("finish-test"))
+    var text = ComposingText()
+    text.insertAtCursorPosition("kan", inputStyle: style)
+    var unguarded = text
+    unguarded.insertAtCursorPosition([.init(piece: .compositionSeparator, inputStyle: style)])
+    #expect(unguarded.convertTarget == "かんあ")
+    MixedInput.finish(&text)
+    #expect(text.convertTarget == "かn")
+}
+
 /// Long readings leave less room for context and skip Zenzai before overrunning its batch.
 @Test func zenzaiContextFitsTheTokenBatch() {
     #expect(zenzaiContextLength(reading: "") == 128)

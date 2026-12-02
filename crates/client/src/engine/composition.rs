@@ -568,6 +568,9 @@ impl TextServiceFactory {
                     corresponding_count = candidates.corresponding_count[0];
                     preview = candidates.texts[0].clone();
                     suffix = candidates.sub_texts[0].clone();
+                    // The engine may complete the reading (a final "n" to "ん"); commit
+                    // learning and F6-F8 must use the reading the candidates were made from.
+                    raw_hiragana = candidates.hiragana.clone();
                     self.set_text(&preview, &suffix)?;
                     ipc_service.set_selection(0)?;
                 }
