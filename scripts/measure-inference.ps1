@@ -4,7 +4,7 @@ param(
     [string]$SwiftDll,
     [string]$ServerExe,
     [ValidateRange(1,8)][int]$InferenceLimit = 1,
-    [ValidateSet('inference_latency','conversion_quality','input_latency')][string]$Benchmark = 'inference_latency',
+    [ValidateSet('inference_latency','conversion_quality','input_latency','first_use')][string]$Benchmark = 'inference_latency',
     [switch]$RequireGpuOffload,
     # A staged package such as build/release can stand in for an installed copy.
     [string]$PackageRoot = (Join-Path $env:ProgramFiles 'Azookey'),

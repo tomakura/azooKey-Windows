@@ -267,9 +267,20 @@ public func initialize(
     converter?.setKeyboardLanguage(.ja_JP)
     converter?.importDynamicUserDictionary(userEntries)
 
-    composingText.insertAtCursorPosition("a", inputStyle: .roman2kana)
-    _ = converter?.requestCandidates(composingText, options: getOptions())
-    composingText = ComposingText()
+    // Warm the paths of the user's first prediction and Space with a sentence and context.
+    // A one-character warm-up left about 50 ms of one-time setup to the first conversion.
+    var warmup = ComposingText()
+    warmup.insertAtCursorPosition("kyouhaiitenkidesune", inputStyle: .roman2kana)
+    for predictionOnly in [true, false] {
+        var options = getOptions(context: "日本語入力を準備しています。", reading: warmup.convertTarget,
+            predictionOnly: predictionOnly)
+        if !predictionOnly {
+            options.requireJapanesePrediction = .disabled
+            options.experimentalZenzaiPredictiveInput = false
+        }
+        _ = converter?.requestCandidates(warmup, options: options)
+        converter?.stopComposition()
+    }
     if case .failure(let error) = MixedInput.dictionary {
         return _strdup("Failed to load English dictionary: \(error)")!
     }
