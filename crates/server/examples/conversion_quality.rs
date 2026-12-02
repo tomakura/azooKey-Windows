@@ -15,9 +15,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Set AZOOKEY_INSTANCE to an isolated test instance".into());
     }
-    let cases: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../docs/fixtures/conversion-quality.json"
-    ))?;
+    // AZOOKEY_QUALITY_SET=hard selects the larger set that the original 44 cases saturated.
+    let fixture = match std::env::var("AZOOKEY_QUALITY_SET").as_deref() {
+        Ok("hard") => include_str!("../../../docs/fixtures/conversion-quality-hard.json"),
+        _ => include_str!("../../../docs/fixtures/conversion-quality.json"),
+    };
+    let cases: Vec<Value> = serde_json::from_str(fixture)?;
     let channel = Endpoint::try_from("http://localhost")?
         .connect_with_connector(service_fn(|_| async {
             ClientOptions::new()
@@ -84,7 +87,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     timings.sort_by(f64::total_cmp);
-    let categories: Vec<_> = ["daily", "work", "names", "english", "context"]
+    let mut names: Vec<&str> = Vec::new();
+    for case in &cases {
+        let category = case["category"].as_str().ok_or("Missing category")?;
+        if !names.contains(&category) {
+            names.push(category);
+        }
+    }
+    let categories: Vec<_> = names
         .iter()
         .map(|category| {
             let items: Vec<_> = records
