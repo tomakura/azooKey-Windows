@@ -126,7 +126,7 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Push-Location server-swift
         try {
-          swift test -c release
+          swift test -c release -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally { Pop-Location }
         cargo test -p azookey-server --example engine_lifecycle -- --include-ignored --nocapture
