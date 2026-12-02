@@ -151,6 +151,13 @@ enum MixedInput {
         }
     }
 
+    /// Explicit conversion ends the input, so a final "n" reads as "ん" like in other IMEs.
+    /// The separator applies the input table's own rule and leaves retained English intact.
+    static func finish(_ text: inout ComposingText) {
+        guard let last = text.input.last, last.piece != .compositionSeparator else { return }
+        text.insertAtCursorPosition([.init(piece: .compositionSeparator, inputStyle: last.inputStyle)])
+    }
+
     static func raw(_ text: ComposingText) -> String {
         String(text.input.compactMap {
             if case .character(let character) = $0.piece { return character }

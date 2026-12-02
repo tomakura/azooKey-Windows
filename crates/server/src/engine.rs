@@ -239,7 +239,7 @@ impl Engine {
 
     fn collect_candidates(
         &mut self,
-        reading: String,
+        mut reading: String,
         snapshot: Option<bool>,
         raw_input: &str,
     ) -> Result<ComposingText, String> {
@@ -262,6 +262,12 @@ impl Engine {
             };
             for index in 0..count as usize {
                 let candidate = &**pointer.add(index);
+                // Explicit conversion may complete the reading, such as a final "n" to "ん".
+                if index == 0 && snapshot == Some(false) {
+                    reading = CStr::from_ptr(candidate.hiragana)
+                        .to_string_lossy()
+                        .into_owned();
+                }
                 suggestions.push(Suggestion {
                     text: CStr::from_ptr(candidate.text)
                         .to_string_lossy()
@@ -516,6 +522,18 @@ mod tests {
             .iter()
             .any(|candidate| candidate.text == "漢字"));
         assert_ne!(normal.suggestions[0].text, "kanji");
+        let final_n = engine
+            .convert("かくにn".into(), "kakunin", "", false)
+            .unwrap();
+        assert_eq!(final_n.hiragana, "かくにん");
+        assert!(final_n
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.text == "確認"));
+        assert!(final_n
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.text == "かくにん"));
         let english = engine
             .convert("うぃんどws".into(), "windows", "", false)
             .unwrap();

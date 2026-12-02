@@ -26,6 +26,23 @@ import KanaKanjiConverterModule
     }
 }
 
+@Test func explicitConversionCompletesFinalN() {
+    for (raw, expected) in [
+        ("kakunin", "かくにん"),
+        ("nihon", "にほん"),
+        ("kakuninn", "かくにん"),
+        ("python", "python"),
+        ("kyouhagoogledekensaku", "きょうはgoogleでけんさく"),
+    ] {
+        var text = ComposingText()
+        MixedInput.update(&text, raw: raw, style: .roman2kana)
+        MixedInput.finish(&text)
+        MixedInput.finish(&text)
+        #expect(text.convertTarget == expected, "\(raw): \(text.convertTarget)")
+        #expect(MixedInput.raw(text) == raw)
+    }
+}
+
 @Test func mixedEnglishReading() {
     for (raw, expected) in [
         ("windows", "windows"),
