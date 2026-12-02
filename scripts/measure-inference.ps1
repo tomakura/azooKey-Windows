@@ -8,7 +8,9 @@ param(
     [switch]$RequireGpuOffload,
     # A staged package such as build/release can stand in for an installed copy.
     [string]$PackageRoot = (Join-Path $env:ProgramFiles 'Azookey'),
-    [ValidateSet('default','hard','heldout')][string]$QualitySet = 'default'
+    [ValidateSet('default','hard','heldout','heldout2')][string]$QualitySet = 'default',
+    # Compare another Zenzai model without changing the package.
+    [string]$ModelPath = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -45,7 +47,7 @@ $config = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
 $config.zenzai.enable = $true
 $config.zenzai.backend = $Backend
 $config.zenzai.inference_limit = $InferenceLimit
-$config.zenzai.model_path = ''
+$config.zenzai.model_path = if ($ModelPath) { (Resolve-Path -LiteralPath $ModelPath).Path } else { '' }
 $config.conversion.live_conversion = $false
 $config.learning.enable = $false
 $config | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $profile 'Azookey/settings.json') -Encoding utf8
