@@ -18,6 +18,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // AZOOKEY_QUALITY_SET=hard selects the larger set that the original 44 cases saturated.
     let fixture = match std::env::var("AZOOKEY_QUALITY_SET").as_deref() {
         Ok("hard") => include_str!("../../../docs/fixtures/conversion-quality-hard.json"),
+        // Written by a different model without seeing the other sets; do not tune against it.
+        Ok("heldout") => include_str!("../../../docs/fixtures/conversion-quality-heldout.json"),
         _ => include_str!("../../../docs/fixtures/conversion-quality.json"),
     };
     let cases: Vec<Value> = serde_json::from_str(fixture)?;

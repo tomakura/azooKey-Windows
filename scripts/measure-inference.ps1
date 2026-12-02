@@ -8,7 +8,7 @@ param(
     [switch]$RequireGpuOffload,
     # A staged package such as build/release can stand in for an installed copy.
     [string]$PackageRoot = (Join-Path $env:ProgramFiles 'Azookey'),
-    [ValidateSet('default','hard')][string]$QualitySet = 'default'
+    [ValidateSet('default','hard','heldout')][string]$QualitySet = 'default'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
