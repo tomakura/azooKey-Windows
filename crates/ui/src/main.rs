@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use tonic::transport::Server;
 use uiaccess::check_for_ui_access;
-use utils::get_candidate_window_position;
+use utils::{get_candidate_window_position, work_area};
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
 };
@@ -33,7 +33,9 @@ pub mod utils;
 #[derive(Debug)]
 pub enum UserEvent {
     UpdateHeight(i32),
+    UpdateSize(f64, f64),
     UpdateCandidates(String),
+    UpdateTree(String),
     UpdateSelection(i32),
     UpdateInputMethod(String),
     WindowAction(WindowAction),
@@ -81,8 +83,16 @@ async fn main() -> anyhow::Result<()> {
         .with_ipc_handler(move |message| {
             if let Ok(message) = serde_json::from_str::<serde_json::Value>(message.body()) {
                 if let Some(type_value) = message.get("type") {
+                    // The tree reports its measured size; the list only its fixed height.
                     if type_value == "resize" {
-                        if let Some(height) = message.get("height") {
+                        if let (Some(width), Some(height)) = (
+                            message.get("width").and_then(|width| width.as_f64()),
+                            message.get("height").and_then(|height| height.as_f64()),
+                        ) {
+                            proxy_clone
+                                .send_event(UserEvent::UpdateSize(width, height))
+                                .unwrap();
+                        } else if let Some(height) = message.get("height") {
                             let height = height.as_f64().unwrap_or(0.0);
                             proxy_clone
                                 .send_event(UserEvent::UpdateHeight(height as i32))
@@ -127,10 +137,11 @@ async fn main() -> anyhow::Result<()> {
                         }))
                         .unwrap();
                 }
-                WindowAction::SetCandidate { candidates } => {
+                WindowAction::SetCandidate { candidates, tree } => {
                     proxy_clone
                         .send_event(UserEvent::WindowAction(WindowAction::SetCandidate {
                             candidates,
+                            tree,
                         }))
                         .unwrap();
                 }
@@ -156,6 +167,10 @@ async fn main() -> anyhow::Result<()> {
     let mut has_candidates = false;
     // The page is built with the current theme already applied.
     let mut candidate_css = candidate::theme_css();
+    // The tree sizes the window to its content; the list keeps the height it measured at load.
+    let mut tree_mode = false;
+    let mut list_height = 0;
+    let mut last_position: Option<(i32, i32, i32, i32)> = None;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
@@ -168,7 +183,12 @@ async fn main() -> anyhow::Result<()> {
                 ..
             } => *control_flow = ControlFlow::Exit,
             Event::UserEvent(script) => match script {
-                UserEvent::UpdateCandidates(candidates) => {
+                event @ (UserEvent::UpdateCandidates(_) | UserEvent::UpdateTree(_)) => {
+                    let (function, candidates) = match event {
+                        UserEvent::UpdateTree(state) => ("updateTree", state),
+                        UserEvent::UpdateCandidates(candidates) => ("updateCandidates", candidates),
+                        _ => unreachable!(),
+                    };
                     // Replacing the stylesheet forces a full style recalculation; do it only on change.
                     let css = candidate::theme_css();
                     if css != candidate_css {
@@ -178,8 +198,25 @@ async fn main() -> anyhow::Result<()> {
                         candidate_css = css;
                     }
                     candidate_webview
-                        .evaluate_script(&format!("updateCandidates({})", candidates))
+                        .evaluate_script(&format!("{function}({candidates})"))
                         .unwrap();
+                }
+                UserEvent::UpdateSize(width, height) => {
+                    if !tree_mode {
+                        return;
+                    }
+                    candidate_window.set_inner_size(LogicalSize::new(width, height));
+                    // Growing may push the window past the screen edge; place it again.
+                    if let Some((top, left, bottom, right)) = last_position {
+                        let (x, y) = get_candidate_window_position(
+                            top,
+                            left,
+                            bottom,
+                            right,
+                            &candidate_window,
+                        );
+                        candidate_window.set_outer_position(PhysicalPosition::new(x, y));
+                    }
                 }
                 UserEvent::UpdateSelection(index) => {
                     candidate_webview
@@ -249,6 +286,7 @@ async fn main() -> anyhow::Result<()> {
                             bottom,
                             right,
                         } => {
+                            last_position = Some((top, left, bottom, right));
                             let (x, y) = get_candidate_window_position(
                                 top,
                                 left,
@@ -284,12 +322,16 @@ async fn main() -> anyhow::Result<()> {
                                 bottom as f64,
                             ));
                         }
-                        WindowAction::SetCandidate { candidates } => {
+                        WindowAction::SetCandidate { candidates, tree } => {
+                            let appearance = shared::AppConfig::read_cached().appearance;
+                            let tree = tree.filter(|state| {
+                                appearance.is_tree() && !state.tree.clauses.is_empty()
+                            });
                             // Every keystroke clears pending predictions; an empty list stays empty.
-                            if candidates.is_empty() && !has_candidates {
+                            if candidates.is_empty() && tree.is_none() && !has_candidates {
                                 return;
                             }
-                            has_candidates = !candidates.is_empty();
+                            has_candidates = !candidates.is_empty() || tree.is_some();
                             unsafe {
                                 let _ = ShowWindow(
                                     HWND(candidate_window.hwnd() as *mut std::ffi::c_void),
@@ -300,6 +342,33 @@ async fn main() -> anyhow::Result<()> {
                                     },
                                 );
                             }
+                            if let Some(tree) = tree {
+                                if !tree_mode {
+                                    list_height = candidate_window.inner_size().height;
+                                    tree_mode = true;
+                                }
+                                // Long sentences scroll inside the work area instead of leaving it.
+                                let max_width = last_position
+                                    .map(|(top, left, bottom, right)| {
+                                        let work = work_area(top, left, bottom, right);
+                                        (work.right - work.left) as f64
+                                            / candidate_window.scale_factor()
+                                            - 24.0
+                                    })
+                                    .unwrap_or(0.0);
+                                let state = serde_json::json!({
+                                    "tree": tree.tree,
+                                    "activeClause": tree.active_clause,
+                                    "activeBranch": tree.active_branch,
+                                    "items": candidates,
+                                    "background": appearance.tree_background_style,
+                                    "maxWidth": max_width,
+                                });
+                                event_loop_proxy
+                                    .send_event(UserEvent::UpdateTree(state.to_string()))
+                                    .unwrap();
+                                return;
+                            }
                             let max_len = candidates
                                 .iter()
                                 .map(|candidate| {
@@ -309,10 +378,14 @@ async fn main() -> anyhow::Result<()> {
                                 .max()
                                 .unwrap_or(0) as u32;
 
-                            let height = candidate_window.inner_size().height as i32;
+                            let height = if std::mem::take(&mut tree_mode) {
+                                list_height
+                            } else {
+                                candidate_window.inner_size().height
+                            };
                             candidate_window.set_inner_size(PhysicalSize::new(
                                 max(225, 120 + max_len * 18),
-                                height as u32,
+                                height,
                             ));
 
                             let candidates = serde_json::to_string(&candidates)
