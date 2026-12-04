@@ -1,10 +1,66 @@
 import { changeConfig } from "@/lib/config";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { invoke } from "@tauri-apps/api/core";
-import { FileCode, Palette } from "lucide-react";
-import { useEffect, useState } from "react";
+import { FileCode, Layers, ListTree, Palette, Zap } from "lucide-react";
+import { CSSProperties, useEffect, useState } from "react";
 import { toast } from "sonner";
+
+// A sample conversion: one clause fixed by Zenzai, one certain, one with close alternatives.
+const TREE_SAMPLE = [
+    { text: "子どもと", probability: 2, kind: "zenzai", branches: [["子供と", 98], ["こどもと", 0]] },
+    { text: "公園で", probability: 64, kind: "contested", branches: [["公演で", 30], ["講演で", 6]] },
+    { text: "遊ぶ", probability: 97, kind: "stable", branches: [["アソブ", 2]] },
+] as const;
+
+const TreePreview = ({ background, colors }: {
+    background: string;
+    colors: { background_color: string; accent_color: string; text_color: string };
+}) => (
+    <div className="tree-preview-desk">
+        <div
+            className={`tree-preview bg-${background}`}
+            style={{
+                "--theme-bg": colors.background_color,
+                "--theme-fg": colors.text_color,
+                "--tree-select": colors.accent_color,
+            } as CSSProperties}
+        >
+            <div className="tree-preview-banner">
+                <span className="tree-preview-spark">✦</span>
+                子どもと公園で遊ぶのが好き
+                <span className="tree-preview-key">Tab</span>
+            </div>
+            <div className="tree-preview-chain">
+                {TREE_SAMPLE.map((clause, index) => (
+                    <div key={clause.text} className="contents">
+                        {index > 0 && <div className="tree-preview-edge" />}
+                        <div className={`tree-preview-clause ${clause.kind}${index === 1 ? " active" : ""}`}>
+                            <div className="tree-preview-node">
+                                {clause.text}
+                                {clause.kind === "zenzai" && <span className="tree-preview-badge">✦</span>}
+                            </div>
+                            <span className="tree-preview-prob">{clause.probability}</span>
+                            <ol className="tree-preview-branches">
+                                {clause.branches.map(([text, probability], branch) => (
+                                    <li
+                                        key={text}
+                                        className="tree-preview-branch"
+                                        data-selected={index === 1 && branch === 0 ? "" : undefined}
+                                    >
+                                        {text}
+                                        <span className="tree-preview-branch-prob">{probability}</span>
+                                    </li>
+                                ))}
+                            </ol>
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    </div>
+);
 
 export const Appearance = () => {
     const [value, setValue] = useState({
@@ -13,7 +69,11 @@ export const Appearance = () => {
         text_color: "#000000",
         custom_css: "",
         custom_css_enabled: false,
+        candidate_window_style: "list",
+        tree_background_style: "transparent",
+        tree_live_preview: true,
     });
+    const tree = value.candidate_window_style === "tree";
 
     useEffect(() => {
         invoke<any>("get_config")
@@ -24,6 +84,9 @@ export const Appearance = () => {
                     text_color: data.appearance?.text_color ?? "#000000",
                     custom_css: data.appearance?.custom_css ?? "",
                     custom_css_enabled: data.appearance?.custom_css_enabled ?? false,
+                    candidate_window_style: data.appearance?.candidate_window_style ?? "list",
+                    tree_background_style: data.appearance?.tree_background_style ?? "transparent",
+                    tree_live_preview: data.appearance?.tree_live_preview ?? true,
                 });
             })
             .catch(() => toast("設定の読み込みに失敗しました"));
@@ -47,6 +110,9 @@ export const Appearance = () => {
             <section className="space-y-2">
                 <h1 className="text-sm font-bold text-foreground">テーマ</h1>
                 <div className="flex items-start gap-x-4 pb-8">
+                    {tree ? (
+                        <TreePreview background={value.tree_background_style} colors={value} />
+                    ) : (
                     <div
                         className="candidate-main"
                         style={{
@@ -75,6 +141,7 @@ export const Appearance = () => {
                             </svg>
                         </footer>
                     </div>
+                    )}
                     <div
                         className="border w-16 h-16 rounded-md flex items-center justify-center text-xl"
                         style={{
@@ -86,6 +153,59 @@ export const Appearance = () => {
                         あ
                     </div>
                 </div>
+                <div className="flex items-center space-x-4 rounded-md border p-4">
+                    <ListTree />
+                    <div className="flex-1 space-y-1">
+                        <p className="text-sm font-medium leading-none">候補ウィンドウのスタイル</p>
+                        <p className="text-xs text-muted-foreground">
+                            ツリー表示では文節ごとの候補と確率を横に並べて表示します
+                        </p>
+                    </div>
+                    <Select
+                        value={value.candidate_window_style}
+                        onValueChange={(candidate_window_style) => updateAppearance({ candidate_window_style })}
+                    >
+                        <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value="list">リスト表示（標準）</SelectItem>
+                            <SelectItem value="tree">ツリー表示</SelectItem>
+                        </SelectContent>
+                    </Select>
+                </div>
+                {tree && (
+                    <>
+                        <div className="flex items-center space-x-4 rounded-md border p-4">
+                            <Layers />
+                            <div className="flex-1 space-y-1">
+                                <p className="text-sm font-medium leading-none">ツリー表示の背景スタイル</p>
+                            </div>
+                            <Select
+                                value={value.tree_background_style}
+                                onValueChange={(tree_background_style) => updateAppearance({ tree_background_style })}
+                            >
+                                <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="transparent">透過（フローティング）</SelectItem>
+                                    <SelectItem value="translucent">半透明パネル</SelectItem>
+                                    <SelectItem value="solid">カード（テーマ色）</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </div>
+                        <div className="flex items-center space-x-4 rounded-md border p-4">
+                            <Zap />
+                            <div className="flex-1 space-y-1">
+                                <p className="text-sm font-medium leading-none">入力中のリアルタイムツリー表示</p>
+                                <p className="text-xs text-muted-foreground">
+                                    ライブ変換オフ時でも入力中に裏で変換してツリーを表示します。動作が重い場合はオフにすると Space 変換時のみ表示します
+                                </p>
+                            </div>
+                            <Switch
+                                checked={value.tree_live_preview}
+                                onCheckedChange={(tree_live_preview) => updateAppearance({ tree_live_preview })}
+                            />
+                        </div>
+                    </>
+                )}
                 <div className="flex items-center space-x-4 rounded-md border p-4">
                     <Palette />
                     <div className="flex-1 space-y-1">

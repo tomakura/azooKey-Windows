@@ -61,6 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 context: String::new(),
                 right_context: String::new(),
                 prediction_only: true,
+                ..Default::default()
             };
             predictions.push(tokio::spawn(async move {
                 let response = predictor.convert_text(request).await.unwrap().into_inner();
@@ -150,6 +151,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     context: String::new(),
                     right_context: String::new(),
                     prediction_only: false,
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()
@@ -202,6 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     context: String::new(),
                     right_context: String::new(),
                     prediction_only: prediction,
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()
@@ -262,6 +265,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 context: String::new(),
                 right_context: String::new(),
                 prediction_only: false,
+                ..Default::default()
             })
             .await?
             .into_inner()
@@ -285,6 +289,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     context: context.clone(),
                     right_context: String::new(),
                     prediction_only: false,
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()
@@ -313,6 +318,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     context: String::new(),
                     right_context: String::new(),
                     prediction_only: false,
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()

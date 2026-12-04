@@ -3745,6 +3745,7 @@ dependencies = [
  "tokio",
  "tonic",
  "tonic-build",
+ "unicode-segmentation",
  "windows",
 ]
 

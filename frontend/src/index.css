@@ -182,3 +182,145 @@
   font-size: 0.8rem;
   user-select: none;
 }
+/* Mock of the candidate window's tree view, drawn over a desktop-like backdrop. */
+.tree-preview-desk {
+  display: flex;
+  align-items: flex-start;
+  min-width: 360px;
+  padding: 14px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #DCE7F3, #F4E6EE);
+}
+.dark .tree-preview-desk {
+  background: linear-gradient(135deg, #1C2533, #2D2230);
+}
+.tree-preview {
+  --tree-fg: #1F2328;
+  --tree-muted: #57606A;
+  --tree-line: rgba(31, 35, 40, 0.3);
+  --tree-surface: rgba(255, 255, 255, 0.94);
+  --tree-soft: rgba(255, 255, 255, 0.86);
+  --zenzai: #8B5CF6;
+  --stable: #2F7DE1;
+  --contested: #E8890C;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px;
+  color: var(--tree-fg);
+  font-size: 0.8rem;
+  user-select: none;
+}
+.dark .tree-preview {
+  --tree-fg: #F0F0F0;
+  --tree-muted: #B0B8C1;
+  --tree-line: rgba(240, 240, 240, 0.32);
+  --tree-surface: rgba(32, 32, 32, 0.94);
+  --tree-soft: rgba(40, 40, 40, 0.86);
+}
+.tree-preview.bg-transparent {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.28));
+}
+.tree-preview.bg-translucent {
+  padding: 8px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(12px);
+}
+.dark .tree-preview.bg-translucent {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(32, 32, 32, 0.78);
+}
+.tree-preview.bg-solid {
+  --tree-fg: var(--theme-fg);
+  --tree-muted: color-mix(in srgb, var(--theme-fg) 65%, var(--theme-bg));
+  --tree-line: color-mix(in srgb, var(--theme-fg) 30%, transparent);
+  --tree-surface: var(--theme-bg);
+  --tree-soft: color-mix(in srgb, var(--theme-fg) 5%, var(--theme-bg));
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--theme-fg) 15%, transparent);
+  border-radius: 10px;
+  background: var(--theme-bg);
+}
+.tree-preview-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--zenzai) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--zenzai) 12%, var(--tree-surface));
+}
+.tree-preview-spark { color: var(--zenzai); }
+.tree-preview-key { color: var(--tree-muted); font-size: 0.65rem; font-weight: bold; }
+.tree-preview-chain { display: flex; align-items: flex-start; padding: 8px 6px 2px; }
+.tree-preview-edge { flex: none; width: 14px; height: 2px; margin-top: 15px; background: var(--tree-line); }
+.tree-preview-clause { --node: var(--stable); display: flex; flex-direction: column; align-items: flex-start; }
+.tree-preview-clause.zenzai { --node: var(--zenzai); }
+.tree-preview-clause.contested { --node: var(--contested); }
+.tree-preview-node {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border: 1.5px solid var(--node);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--node) 16%, var(--tree-surface));
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+.tree-preview-clause.active .tree-preview-node {
+  box-shadow: 0 0 0 2px var(--tree-surface), 0 0 0 4px var(--tree-select);
+}
+.tree-preview-badge {
+  position: absolute;
+  top: -7px;
+  right: -6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--zenzai);
+  color: #FFFFFF;
+  font-size: 10px;
+}
+.tree-preview-prob {
+  align-self: center;
+  margin-top: 2px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--tree-soft);
+  color: var(--node);
+  font-size: 0.65rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tree-preview-branches {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 2px 0 0 14px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--tree-line);
+  list-style: none;
+}
+.tree-preview-branch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--tree-soft);
+  white-space: nowrap;
+
+  &[data-selected] {
+    background: color-mix(in srgb, var(--tree-select) 22%, var(--tree-surface));
+    outline: 1.5px solid var(--tree-select);
+  }
+}
+.tree-preview-branch-prob { color: var(--tree-muted); font-size: 0.65rem; font-variant-numeric: tabular-nums; }

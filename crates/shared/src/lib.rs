@@ -1,14 +1,32 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub mod server_process;
+
+/// Split text into extended grapheme clusters, matching Swift's `String.count` / `Character` units.
+pub fn graphemes(text: &str) -> Vec<&str> {
+    text.graphemes(true).collect()
+}
+
+/// Count extended grapheme clusters so Rust reading lengths match Swift's `corresponding_count`.
+pub fn grapheme_count(text: &str) -> usize {
+    text.graphemes(true).count()
+}
 
 // Tonic's generated API requires its unboxed Status return type, and newer Clippy flags the
 // `#[must_use]` that async_trait adds to its generated service methods.
 #[allow(clippy::result_large_err, clippy::double_must_use)]
 pub mod proto {
-    include!(concat!(env!("OUT_DIR"), "/azookey.rs"));
-    include!(concat!(env!("OUT_DIR"), "/window.rs"));
+    // The window package refers to the tree messages as `super::azookey::*`.
+    pub mod azookey {
+        include!(concat!(env!("OUT_DIR"), "/azookey.rs"));
+    }
+    pub mod window {
+        include!(concat!(env!("OUT_DIR"), "/window.rs"));
+    }
+    pub use azookey::*;
+    pub use window::*;
     pub const FILE_DESCRIPTOR_SET: &[u8] =
         tonic::include_file_descriptor_set!("azookey_service_descriptor");
 }
@@ -190,6 +208,21 @@ pub struct AppearanceConfig {
     pub custom_css: String,
     #[serde(default)]
     pub custom_css_enabled: bool,
+    /// "list" shows the candidate list; "tree" shows each clause with its alternatives.
+    #[serde(default = "default_candidate_window_style")]
+    pub candidate_window_style: String,
+    /// "transparent", "translucent" or "solid" behind the tree.
+    #[serde(default = "default_tree_background_style")]
+    pub tree_background_style: String,
+    /// Convert in the background while typing so the tree appears without live conversion.
+    #[serde(default = "default_enabled")]
+    pub tree_live_preview: bool,
+}
+
+impl AppearanceConfig {
+    pub fn is_tree(&self) -> bool {
+        self.candidate_window_style == "tree"
+    }
 }
 
 impl Default for AppearanceConfig {
@@ -200,6 +233,9 @@ impl Default for AppearanceConfig {
             text_color: default_text_color(),
             custom_css: String::new(),
             custom_css_enabled: false,
+            candidate_window_style: default_candidate_window_style(),
+            tree_background_style: default_tree_background_style(),
+            tree_live_preview: default_enabled(),
         }
     }
 }
@@ -291,6 +327,14 @@ fn default_accent_color() -> String {
 
 fn default_text_color() -> String {
     "#000000".to_string()
+}
+
+fn default_candidate_window_style() -> String {
+    "list".to_string()
+}
+
+fn default_tree_background_style() -> String {
+    "transparent".to_string()
 }
 
 impl AppConfig {
@@ -403,5 +447,33 @@ mod tests {
         assert_eq!(config.conversion.input_style, "default");
         assert_eq!(config.conversion.keyboard_layout, "system");
         assert!(!config.zenzai.prediction);
+    }
+
+    #[test]
+    fn appearance_without_tree_settings_keeps_the_list() {
+        let config = parse_config_or_default(
+            r##"{"appearance":{"background_color":"#101010","custom_css_enabled":true}}"##,
+        );
+        assert_eq!(config.appearance.background_color, "#101010");
+        assert!(config.appearance.custom_css_enabled);
+        assert_eq!(config.appearance.candidate_window_style, "list");
+        assert!(!config.appearance.is_tree());
+        assert_eq!(config.appearance.tree_background_style, "transparent");
+        assert!(config.appearance.tree_live_preview);
+        assert_eq!(
+            parse_config_or_default("{}")
+                .appearance
+                .candidate_window_style,
+            "list"
+        );
+        let tree = parse_config_or_default(
+            r#"{"appearance":{"candidate_window_style":"tree","tree_background_style":"solid","tree_live_preview":false}}"#,
+        );
+        assert!(tree.appearance.is_tree());
+        assert_eq!(tree.appearance.tree_background_style, "solid");
+        assert!(!tree.appearance.tree_live_preview);
+        // Saved settings round-trip, so older engines simply ignore the new fields.
+        let saved = serde_json::to_string(&tree).unwrap();
+        assert!(parse_config_or_default(&saved).appearance.is_tree());
     }
 }

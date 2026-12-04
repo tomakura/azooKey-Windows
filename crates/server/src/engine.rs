@@ -1,5 +1,7 @@
 use shared::{
-    proto::{ComposingText, Suggestion},
+    proto::{
+        ComposingText, ConversionTree, ConvertTextRequest, Suggestion, TreeBranch, TreeClauseNode,
+    },
     AppConfig,
 };
 use std::{
@@ -33,6 +35,8 @@ unsafe extern "C" {
         input: *const c_char,
         raw_input: *const c_char,
         prediction_only: bool,
+        include_tree: bool,
+        tree: *mut *mut c_char,
         length: *mut c_int,
     ) -> *mut *mut FFICandidate;
     fn LoadConfig() -> *mut c_char;
@@ -69,6 +73,79 @@ fn prefer_literal_latin(reading: &str, raw_input: &str) -> bool {
                 .any(|ch| ch.is_ascii_alphabetic()))
 }
 
+/// The tree must describe the first conversion suggestion clause by clause, as the client splits it
+/// into clauses; otherwise it becomes one node per clause without statistics, so the candidate
+/// window never shows clauses the composition does not have.
+fn align_tree(tree: Option<ConversionTree>, suggestions: &[Suggestion]) -> Option<ConversionTree> {
+    let top = suggestions
+        .iter()
+        .find(|candidate| !candidate.is_prediction)?;
+    let counts: Vec<i32> = if top.clauses.is_empty() {
+        vec![top.corresponding_count]
+    } else {
+        top.clauses
+            .iter()
+            .map(|clause| clause.corresponding_count)
+            .collect()
+    };
+    let matches = |tree: &ConversionTree| {
+        tree.clauses
+            .iter()
+            .map(|clause| clause.text.as_str())
+            .collect::<String>()
+            == top.text
+            && tree
+                .clauses
+                .iter()
+                .map(|clause| clause.corresponding_count)
+                .eq(counts.iter().copied())
+    };
+    let node = |text: &str, count: i32| TreeClauseNode {
+        text: text.to_string(),
+        corresponding_count: count,
+        probability: -1,
+        ..TreeClauseNode::default()
+    };
+    let mut tree = match tree {
+        Some(tree) if matches(&tree) => tree,
+        _ if top.clauses.is_empty() => ConversionTree {
+            clauses: vec![TreeClauseNode {
+                // Other whole conversions of the same reading, such as dates for "きょう".
+                branches: suggestions
+                    .iter()
+                    .filter(|candidate| {
+                        !candidate.is_prediction
+                            && candidate.text != top.text
+                            && candidate.corresponding_count == top.corresponding_count
+                    })
+                    .take(4)
+                    .map(|candidate| TreeBranch {
+                        text: candidate.text.clone(),
+                        probability: -1,
+                    })
+                    .collect(),
+                ..node(&top.text, top.corresponding_count)
+            }],
+            predictions: vec![],
+        },
+        _ => ConversionTree {
+            clauses: top
+                .clauses
+                .iter()
+                .map(|clause| node(&clause.text, clause.corresponding_count))
+                .collect(),
+            predictions: vec![],
+        },
+    };
+    if !top.subtext.is_empty() {
+        tree.clauses.push(node(
+            &top.subtext,
+            shared::grapheme_count(&top.subtext) as i32,
+        ));
+    }
+    Some(tree)
+}
+
 unsafe fn take_text(pointer: *mut c_char) -> String {
     let text = CStr::from_ptr(pointer).to_string_lossy().into_owned();
     FreeText(pointer);
@@ -82,6 +159,7 @@ pub fn edit_reading(text: &str, operation: i32, count: i32) -> Result<ComposingT
         hiragana: unsafe { take_text(EditReading(text.as_ptr(), operation, count)) },
         suggestions: vec![],
         raw_input: unsafe { take_text(GetReadingInput()) },
+        tree: None,
     })
 }
 
@@ -219,9 +297,10 @@ impl Engine {
     }
 
     fn candidates(&mut self, reading: String) -> Result<ComposingText, String> {
-        self.collect_candidates(reading, None, "")
+        self.collect_candidates(reading, None, "", false)
     }
 
+    #[cfg(test)]
     pub fn convert(
         &mut self,
         reading: String,
@@ -230,15 +309,66 @@ impl Engine {
         right_context: &str,
         prediction: bool,
     ) -> Result<ComposingText, String> {
+        self.convert_with(
+            reading,
+            raw_input,
+            context,
+            right_context,
+            prediction,
+            false,
+        )
+    }
+
+    /// Serve a conversion RPC. Requested predictions run first: commits learn from the
+    /// candidates of the last conversion, which must be the normal one.
+    pub fn convert_request(
+        &mut self,
+        request: &ConvertTextRequest,
+    ) -> Result<ComposingText, String> {
+        let predictions = if request.include_predictions && !request.prediction_only {
+            self.convert_with(
+                request.reading.clone(),
+                &request.raw_input,
+                &request.context,
+                &request.right_context,
+                true,
+                false,
+            )?
+            .suggestions
+        } else {
+            vec![]
+        };
+        let mut result = self.convert_with(
+            request.reading.clone(),
+            &request.raw_input,
+            &request.context,
+            &request.right_context,
+            request.prediction_only,
+            request.include_tree,
+        )?;
+        result.suggestions.extend(predictions);
+        Ok(result)
+    }
+
+    fn convert_with(
+        &mut self,
+        reading: String,
+        raw_input: &str,
+        context: &str,
+        right_context: &str,
+        prediction: bool,
+        include_tree: bool,
+    ) -> Result<ComposingText, String> {
         self.set_context(context, right_context)?;
         if prediction && !self.config.conversion.prediction {
             return Ok(ComposingText {
                 hiragana: reading,
                 suggestions: vec![],
                 raw_input: raw_input.to_string(),
+                tree: None,
             });
         }
-        self.collect_candidates(reading, Some(prediction), raw_input)
+        self.collect_candidates(reading, Some(prediction), raw_input, include_tree)
     }
 
     fn collect_candidates(
@@ -246,21 +376,31 @@ impl Engine {
         mut reading: String,
         snapshot: Option<bool>,
         raw_input: &str,
+        include_tree: bool,
     ) -> Result<ComposingText, String> {
         if reading.is_empty() {
             return Ok(ComposingText {
                 hiragana: reading,
                 suggestions: vec![],
                 raw_input: raw_input.to_string(),
+                tree: None,
             });
         }
         let mut count = 0;
         let mut suggestions = Vec::new();
+        let mut tree_pointer: *mut c_char = std::ptr::null_mut();
         unsafe {
             let pointer = if let Some(prediction) = snapshot {
                 let input = c_string(&reading)?;
                 let raw = c_string(raw_input)?;
-                GetSnapshotCandidates(input.as_ptr(), raw.as_ptr(), prediction, &mut count)
+                GetSnapshotCandidates(
+                    input.as_ptr(),
+                    raw.as_ptr(),
+                    prediction,
+                    include_tree,
+                    &mut tree_pointer,
+                    &mut count,
+                )
             } else {
                 GetComposedText(&mut count)
             };
@@ -289,12 +429,19 @@ impl Engine {
             }
             FreeCandidates(pointer, count);
         }
+        let tree = if tree_pointer.is_null() {
+            None
+        } else {
+            let json = unsafe { take_text(tree_pointer) };
+            Some(serde_json::from_str::<ConversionTree>(&json).map_err(|error| error.to_string())?)
+        };
         if snapshot == Some(true) {
             suggestions.retain(|candidate| candidate.is_prediction);
             return Ok(ComposingText {
                 hiragana: reading,
                 suggestions,
                 raw_input: raw_input.to_string(),
+                tree: None,
             });
         }
         if snapshot == Some(false) {
@@ -327,7 +474,7 @@ impl Engine {
                     .unwrap_or_else(|| Suggestion {
                         text: raw_input.to_string(),
                         subtext: String::new(),
-                        corresponding_count: reading.chars().count() as i32,
+                        corresponding_count: shared::grapheme_count(&reading) as i32,
                         is_prediction: false,
                         clauses: vec![],
                     });
@@ -375,7 +522,7 @@ impl Engine {
         suggestions.push(Suggestion {
             text: reading.clone(),
             subtext: String::new(),
-            corresponding_count: reading.chars().count() as i32,
+            corresponding_count: shared::grapheme_count(&reading) as i32,
             is_prediction: false,
             clauses: vec![],
         });
@@ -406,10 +553,16 @@ impl Engine {
                 .take(prediction_count),
         );
         let suggestions = normal;
+        let tree = if include_tree {
+            align_tree(tree, &suggestions)
+        } else {
+            None
+        };
         Ok(ComposingText {
             hiragana: reading,
             suggestions,
             raw_input: raw_input.to_string(),
+            tree,
         })
     }
 }
@@ -417,6 +570,100 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn suggestion(text: &str, count: i32, clauses: &[(&str, i32)]) -> Suggestion {
+        Suggestion {
+            text: text.into(),
+            corresponding_count: count,
+            clauses: clauses
+                .iter()
+                .map(|(text, count)| shared::proto::ConversionClause {
+                    text: (*text).into(),
+                    corresponding_count: *count,
+                })
+                .collect(),
+            ..Suggestion::default()
+        }
+    }
+
+    fn tree(clauses: &[(&str, i32, i32)]) -> ConversionTree {
+        ConversionTree {
+            clauses: clauses
+                .iter()
+                .map(|(text, count, probability)| TreeClauseNode {
+                    text: (*text).into(),
+                    corresponding_count: *count,
+                    probability: *probability,
+                    ..TreeClauseNode::default()
+                })
+                .collect(),
+            predictions: vec![],
+        }
+    }
+
+    #[test]
+    fn tree_follows_the_first_conversion_clauses_or_falls_back() {
+        let sentence = suggestion("今日は晴れ", 6, &[("今日は", 4), ("晴れ", 2)]);
+        let engine_tree = tree(&[("今日は", 4, 94), ("晴れ", 2, 27)]);
+        // A prediction listed first never becomes the tree.
+        let prediction = Suggestion {
+            is_prediction: true,
+            ..suggestion("今日は晴れです", 6, &[])
+        };
+        let aligned =
+            align_tree(Some(engine_tree.clone()), &[prediction, sentence.clone()]).unwrap();
+        assert_eq!(aligned, engine_tree);
+        // A registered word or literal Latin text placed first replaces the engine's path.
+        let registered = suggestion("検証専用語", 6, &[]);
+        let date = suggestion("2026年", 6, &[]);
+        let fallback = align_tree(
+            Some(engine_tree.clone()),
+            &[registered, sentence.clone(), date],
+        )
+        .unwrap();
+        assert_eq!(fallback.clauses.len(), 1);
+        assert_eq!(fallback.clauses[0].text, "検証専用語");
+        assert_eq!(fallback.clauses[0].probability, -1);
+        assert_eq!(
+            fallback.clauses[0]
+                .branches
+                .iter()
+                .map(|branch| branch.text.as_str())
+                .collect::<Vec<_>>(),
+            ["今日は晴れ", "2026年"]
+        );
+        // Clause boundaries that differ from the client's are replaced by the client's.
+        let split = align_tree(
+            Some(tree(&[("今日", 3, 90), ("は晴れ", 3, 80)])),
+            std::slice::from_ref(&sentence),
+        )
+        .unwrap();
+        assert_eq!(split, tree(&[("今日は", 4, -1), ("晴れ", 2, -1)]));
+        // The reading after a partial conversion follows as a pending clause.
+        let partial = Suggestion {
+            subtext: "ですね".into(),
+            ..sentence
+        };
+        let pending = align_tree(Some(engine_tree), &[partial]).unwrap();
+        assert_eq!(pending.clauses.len(), 3);
+        assert_eq!(pending.clauses[2].text, "ですね");
+        assert_eq!(pending.clauses[2].corresponding_count, 3);
+        // A multi-scalar grapheme (e.g. 👩‍💻) uses grapheme cluster counts like Swift.
+        let emoji = suggestion("👩‍💻", 1, &[]);
+        let emoji_tree = align_tree(None, &[emoji]).unwrap();
+        assert_eq!(emoji_tree.clauses.len(), 1);
+        assert_eq!(emoji_tree.clauses[0].text, "👩‍💻");
+        assert_eq!(emoji_tree.clauses[0].corresponding_count, 1);
+        let partial_emoji = Suggestion {
+            subtext: "👩‍💻".into(),
+            ..suggestion("今日", 3, &[("今日", 3)])
+        };
+        let partial_emoji_tree = align_tree(None, &[partial_emoji]).unwrap();
+        assert_eq!(partial_emoji_tree.clauses.len(), 2);
+        assert_eq!(partial_emoji_tree.clauses[1].text, "👩‍💻");
+        assert_eq!(partial_emoji_tree.clauses[1].corresponding_count, 1);
+        assert!(align_tree(None, &[]).is_none());
+    }
 
     #[test]
     fn latin_priority_does_not_replace_complete_romaji_readings() {
@@ -489,6 +736,60 @@ mod tests {
                 .sum::<i32>(),
             candidate.corresponding_count
         );
+        // The tree describes the same first conversion, and asking for it or for predictions
+        // in the same call leaves the normal candidates and their order unchanged.
+        let request = |include_tree, include_predictions| ConvertTextRequest {
+            reading: "きょうはいいてんきですね".into(),
+            raw_input: "kyouhaiitenkidesune".into(),
+            include_tree,
+            include_predictions,
+            ..ConvertTextRequest::default()
+        };
+        let normal = |result: &ComposingText| {
+            result
+                .suggestions
+                .iter()
+                .filter(|candidate| !candidate.is_prediction)
+                .map(|candidate| candidate.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let plain = engine.convert_request(&request(false, false)).unwrap();
+        assert!(plain.tree.is_none());
+        let combined = engine.convert_request(&request(true, true)).unwrap();
+        assert_eq!(normal(&combined), normal(&plain));
+        assert!(combined
+            .suggestions
+            .iter()
+            .skip_while(|candidate| !candidate.is_prediction)
+            .all(|candidate| candidate.is_prediction));
+        let tree = combined.tree.as_ref().unwrap();
+        eprintln!("Conversion tree: {tree:?}");
+        assert_eq!(
+            tree.clauses
+                .iter()
+                .map(|clause| clause.text.as_str())
+                .collect::<String>(),
+            combined.suggestions[0].text
+        );
+        assert_eq!(
+            tree.clauses
+                .iter()
+                .map(|clause| clause.corresponding_count)
+                .collect::<Vec<_>>(),
+            combined.suggestions[0]
+                .clauses
+                .iter()
+                .map(|clause| clause.corresponding_count)
+                .collect::<Vec<_>>()
+        );
+        assert!(tree
+            .clauses
+            .iter()
+            .all(|clause| { (0..=100).contains(&clause.probability) && !clause.zenzai_corrected }));
+        assert!(tree
+            .clauses
+            .iter()
+            .any(|clause| !clause.branches.is_empty()));
         let today = engine
             .convert("きょう".into(), "kyou", "", "", false)
             .unwrap();
@@ -610,6 +911,30 @@ mod tests {
             .suggestions
             .iter()
             .any(|candidate| candidate.text == "検証専用語"));
+        // Combined tree + prediction requests return at least one prediction after normal items.
+        let combined_kode = engine
+            .convert_request(&ConvertTextRequest {
+                reading: "こで".into(),
+                raw_input: "kode".into(),
+                include_tree: true,
+                include_predictions: true,
+                ..ConvertTextRequest::default()
+            })
+            .unwrap();
+        assert!(combined_kode
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.is_prediction && candidate.text == "検証専用語"));
+        assert!(combined_kode
+            .suggestions
+            .iter()
+            .any(|candidate| !candidate.is_prediction));
+        assert!(combined_kode
+            .suggestions
+            .iter()
+            .skip_while(|candidate| !candidate.is_prediction)
+            .all(|candidate| candidate.is_prediction));
+        assert!(combined_kode.tree.is_some());
         engine.clear();
         config.conversion.prediction = false;
         config.write();
@@ -805,6 +1130,22 @@ mod tests {
             // Models differ on 子供/子ども, so only the end is checked.
             let top = &result.suggestions[0].text;
             assert!(top.ends_with("公園で遊ぶ"), "{top}");
+            let result = engine
+                .convert_request(&ConvertTextRequest {
+                    reading: "こどもとこうえんであそぶ".into(),
+                    include_tree: true,
+                    ..ConvertTextRequest::default()
+                })
+                .unwrap();
+            let tree = result.tree.unwrap();
+            eprintln!("Zenzai conversion tree: {tree:?}");
+            assert_eq!(
+                tree.clauses
+                    .iter()
+                    .map(|clause| clause.text.as_str())
+                    .collect::<String>(),
+                result.suggestions[0].text
+            );
             engine.clear();
         }
     }

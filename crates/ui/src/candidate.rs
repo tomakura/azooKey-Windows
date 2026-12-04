@@ -167,6 +167,178 @@ const CANDIDATE_HTML_HEAD: &str = r##"
                         user-select: none;
                     }
 
+                    /* Tree style: clauses side by side, alternatives below each clause. */
+                    body[data-mode="tree"] main { display: none; }
+                    body:not([data-mode="tree"]) #tree { display: none; }
+                    body[data-mode="tree"] { overflow: hidden; }
+                    #tree {
+                        --tree-fg: #1F2328;
+                        --tree-muted: #57606A;
+                        --tree-line: rgba(31, 35, 40, 0.3);
+                        --tree-surface: rgba(255, 255, 255, 0.94);
+                        --tree-soft: rgba(255, 255, 255, 0.86);
+                        --tree-select: var(--accent, #2CB5FF);
+                        --zenzai: #8B5CF6;
+                        --stable: #2F7DE1;
+                        --contested: #E8890C;
+                        --unknown: #8C959F;
+                        display: inline-flex;
+                        flex-direction: column;
+                        gap: 6px;
+                        width: max-content;
+                        box-sizing: border-box;
+                        padding: 2px;
+                        color: var(--tree-fg);
+                        font-size: 0.85rem;
+                        user-select: none;
+                        cursor: default;
+                    }
+                    #tree.bg-transparent {
+                        filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.28));
+                    }
+                    #tree.bg-translucent {
+                        padding: 8px 10px;
+                        border: 1px solid rgba(0, 0, 0, 0.08);
+                        border-radius: 12px;
+                        background: rgba(255, 255, 255, 0.8);
+                        backdrop-filter: blur(12px);
+                    }
+                    #tree.bg-solid {
+                        --tree-fg: var(--fg, #1F2328);
+                        --tree-surface: var(--bg, #FFFFFF);
+                        --tree-soft: color-mix(in srgb, var(--tree-fg) 5%, var(--tree-surface));
+                        padding: 8px 10px;
+                        border: 1px solid color-mix(in srgb, var(--tree-fg) 15%, transparent);
+                        border-radius: 10px;
+                        background: var(--tree-surface);
+                    }
+                    .tree-banner {
+                        align-self: flex-start;
+                        display: inline-flex;
+                        align-items: center;
+                        gap: 6px;
+                        max-width: 100%;
+                        box-sizing: border-box;
+                        padding: 3px 10px;
+                        border: 1px solid color-mix(in srgb, var(--zenzai) 45%, transparent);
+                        border-radius: 999px;
+                        background: color-mix(in srgb, var(--zenzai) 12%, var(--tree-surface));
+                    }
+                    .tree-spark { color: var(--zenzai); }
+                    .tree-banner-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                    .tree-key { color: var(--tree-muted); font-size: 0.7rem; font-weight: bold; }
+                    .tree-scroller { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+                    .tree-scroller::-webkit-scrollbar { height: 4px; }
+                    .tree-scroller::-webkit-scrollbar-thumb { background-color: #BCBCBC; border-radius: 4px; }
+                    .tree-chain { display: flex; align-items: flex-start; width: max-content; padding: 8px 6px 2px; }
+                    .tree-edge { flex: none; width: 14px; height: 2px; margin-top: 15px; background: var(--tree-line); }
+                    .tree-clause { --node: var(--unknown); display: flex; flex-direction: column; align-items: flex-start; }
+                    .tree-clause.zenzai { --node: var(--zenzai); }
+                    .tree-clause.stable { --node: var(--stable); }
+                    .tree-clause.contested { --node: var(--contested); }
+                    .tree-node {
+                        position: relative;
+                        display: inline-flex;
+                        align-items: center;
+                        height: 32px;
+                        box-sizing: border-box;
+                        padding: 0 12px;
+                        border: 1.5px solid var(--node);
+                        border-radius: 999px;
+                        background: color-mix(in srgb, var(--node) 16%, var(--tree-surface));
+                        font-size: 0.95rem;
+                        white-space: nowrap;
+                    }
+                    .tree-clause.active .tree-node {
+                        box-shadow: 0 0 0 2px var(--tree-surface), 0 0 0 4px var(--tree-select);
+                    }
+                    .tree-badge {
+                        position: absolute;
+                        top: -7px;
+                        right: -6px;
+                        display: flex;
+                        align-items: center;
+                        justify-content: center;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 50%;
+                        background: var(--zenzai);
+                        color: #FFFFFF;
+                        font-size: 10px;
+                    }
+                    .tree-prob {
+                        align-self: center;
+                        margin-top: 2px;
+                        padding: 0 5px;
+                        border-radius: 6px;
+                        background: var(--tree-soft);
+                        color: var(--node);
+                        font-size: 0.68rem;
+                        font-weight: 600;
+                        font-variant-numeric: tabular-nums;
+                    }
+                    .tree-branches {
+                        display: flex;
+                        flex-direction: column;
+                        gap: 3px;
+                        margin: 2px 0 0 14px;
+                        padding: 0 0 0 8px;
+                        border-left: 1.5px solid var(--tree-line);
+                        list-style: none;
+                    }
+                    .tree-branches.selectable { max-height: 138px; overflow-y: auto; scroll-snap-type: y proximity; }
+                    .tree-branches.selectable::-webkit-scrollbar { width: 4px; }
+                    .tree-branches.selectable::-webkit-scrollbar-thumb { background-color: #BCBCBC; border-radius: 4px; }
+                    .tree-branch {
+                        position: relative;
+                        display: flex;
+                        align-items: center;
+                        gap: 6px;
+                        padding: 2px 8px;
+                        border-radius: 8px;
+                        background: var(--tree-soft);
+                        font-size: 0.8rem;
+                        white-space: nowrap;
+                        scroll-snap-align: start;
+                    }
+                    .tree-branch::before {
+                        content: '';
+                        position: absolute;
+                        top: 50%;
+                        left: -8px;
+                        width: 7px;
+                        height: 1.5px;
+                        background: var(--tree-line);
+                    }
+                    .tree-branches.selectable .tree-branch { padding: 3px 8px; font-size: 0.85rem; }
+                    .tree-branch-prob { color: var(--tree-muted); font-size: 0.65rem; font-variant-numeric: tabular-nums; }
+                    .tree-more { color: var(--tree-muted); font-size: 0.7rem; }
+                    #tree [data-selected] {
+                        background: color-mix(in srgb, var(--tree-select) 22%, var(--tree-surface));
+                        outline: 1.5px solid var(--tree-select);
+                        outline-offset: -1.5px;
+                    }
+                    .tree-whole {
+                        display: flex;
+                        flex-direction: column;
+                        gap: 2px;
+                        max-height: 122px;
+                        margin: 0;
+                        padding: 4px 0 0;
+                        border-top: 1px solid var(--tree-line);
+                        overflow-y: auto;
+                        list-style: none;
+                    }
+                    .tree-whole-item {
+                        display: flex;
+                        align-items: center;
+                        gap: 8px;
+                        padding: 2px 8px;
+                        border-radius: 6px;
+                        background: var(--tree-soft);
+                        white-space: nowrap;
+                    }
+
                     @media (prefers-color-scheme: dark) {
                         body {
                             color: #FFFFFF;
@@ -197,6 +369,25 @@ const CANDIDATE_HTML_HEAD: &str = r##"
                         footer {
                             border-top: 1px solid #424242;
                         }
+
+                        #tree {
+                            --tree-fg: #F0F0F0;
+                            --tree-muted: #B0B8C1;
+                            --tree-line: rgba(240, 240, 240, 0.32);
+                            --tree-surface: rgba(32, 32, 32, 0.94);
+                            --tree-soft: rgba(40, 40, 40, 0.86);
+                            --zenzai: #A78BFA;
+                            --stable: #60A5FA;
+                            --contested: #F5A524;
+                        }
+                        #tree.bg-translucent {
+                            border-color: rgba(255, 255, 255, 0.1);
+                            background: rgba(30, 30, 30, 0.78);
+                        }
+                        #tree.bg-solid {
+                            --tree-fg: var(--fg, #F0F0F0);
+                            --tree-surface: var(--bg, #1E1E1E);
+                        }
                     }
                 </style>"##;
 
@@ -205,7 +396,122 @@ const CANDIDATE_HTML_TAIL: &str = r##"
                     function updateTheme(css) {
                         document.getElementById('user-theme').textContent = css;
                     }
+
+                    let treeState = null;
+
+                    function setMode(mode) {
+                        document.body.dataset.mode = mode;
+                    }
+
+                    function treeElement(tag, className, text) {
+                        const element = document.createElement(tag);
+                        if (className) element.className = className;
+                        if (text !== undefined) element.textContent = text;
+                        return element;
+                    }
+
+                    function shortcutFor(index) {
+                        return index < 9 ? String(index + 1) : (index === 9 ? '0' : '');
+                    }
+
+                    // Purple: Zenzai chose against the statistics. Blue: stable. Orange: contested.
+                    function clauseKind(clause) {
+                        if (clause.zenzai_corrected) return 'zenzai';
+                        if (clause.probability < 0) return 'unknown';
+                        return clause.high_confidence ? 'stable' : 'contested';
+                    }
+
+                    function updateTree(state) {
+                        setMode('tree');
+                        treeState = state;
+                        renderTree();
+                    }
+
+                    function renderTree() {
+                        const state = treeState;
+                        const root = document.getElementById('tree');
+                        root.className = 'bg-' + (state.background || 'transparent');
+                        root.style.maxWidth = state.maxWidth > 0 ? state.maxWidth + 'px' : '';
+                        root.replaceChildren();
+                        const tree = state.tree || {};
+                        const predictions = (tree.predictions || []).filter((text) => text);
+                        if (predictions.length) {
+                            const banner = treeElement('div', 'tree-banner');
+                            banner.append(treeElement('span', 'tree-spark', '✦'));
+                            banner.append(treeElement('span', 'tree-banner-text', predictions[0]));
+                            banner.append(treeElement('span', 'tree-key', 'Tab'));
+                            root.append(banner);
+                        }
+                        const active = state.activeClause ?? -1;
+                        const selection = state.activeBranch;
+                        const scroller = treeElement('div', 'tree-scroller');
+                        const chain = treeElement('div', 'tree-chain');
+                        (tree.clauses || []).forEach((clause, index) => {
+                            if (index > 0) chain.append(treeElement('div', 'tree-edge'));
+                            const column = treeElement('div', 'tree-clause ' + clauseKind(clause));
+                            const isActive = index === active;
+                            if (isActive) column.classList.add('active');
+                            const node = treeElement('div', 'tree-node');
+                            node.append(treeElement('span', 'tree-node-text', clause.text));
+                            if (clause.zenzai_corrected) node.append(treeElement('span', 'tree-badge', '✦'));
+                            column.append(node);
+                            column.append(treeElement('div', 'tree-prob', clause.probability >= 0 ? String(clause.probability) : '–'));
+                            const branches = clause.branches || [];
+                            // The clause being converted lists every candidate; others their best few.
+                            const shown = isActive ? branches : branches.slice(0, 3);
+                            if (shown.length) {
+                                const list = treeElement('ol', 'tree-branches' + (isActive ? ' selectable' : ''));
+                                shown.forEach((branch, position) => {
+                                    const item = treeElement('li', 'tree-branch');
+                                    if (isActive) {
+                                        item.append(treeElement('span', 'tree-key', shortcutFor(position)));
+                                        if (position === selection) item.setAttribute('data-selected', '');
+                                    }
+                                    item.append(treeElement('span', 'tree-branch-text', branch.text));
+                                    if (branch.probability >= 0) {
+                                        item.append(treeElement('span', 'tree-branch-prob', String(branch.probability)));
+                                    }
+                                    list.append(item);
+                                });
+                                if (!isActive && branches.length > shown.length) {
+                                    list.append(treeElement('li', 'tree-branch tree-more', '+' + (branches.length - shown.length)));
+                                }
+                                column.append(list);
+                            }
+                            chain.append(column);
+                        });
+                        scroller.append(chain);
+                        root.append(scroller);
+                        // Converting the whole sentence: number keys pick from the sentence list.
+                        const items = state.items || [];
+                        if (active < 0 && selection !== null && selection !== undefined && items.length > 1) {
+                            const list = treeElement('ol', 'tree-whole');
+                            items.forEach((candidate, position) => {
+                                const item = treeElement('li', 'tree-whole-item');
+                                item.append(treeElement('span', 'tree-key', shortcutFor(position)));
+                                item.append(treeElement('span', 'tree-whole-text', candidate.text));
+                                if (position === selection) item.setAttribute('data-selected', '');
+                                list.append(item);
+                            });
+                            root.append(list);
+                        }
+                        requestAnimationFrame(() => {
+                            const focus = chain.querySelector('.tree-clause.active') || chain.lastElementChild;
+                            if (focus) focus.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+                            const selected = root.querySelector('[data-selected]');
+                            if (selected) selected.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+                            const rect = root.getBoundingClientRect();
+                            const body = window.getComputedStyle(document.body);
+                            window.ipc.postMessage(JSON.stringify({
+                                type: 'resize',
+                                width: Math.ceil(rect.width + parseFloat(body.paddingLeft) + parseFloat(body.paddingRight)),
+                                height: Math.ceil(rect.height + parseFloat(body.paddingTop) + parseFloat(body.paddingBottom))
+                            }));
+                        });
+                    }
+
                     function updateCandidates(candidates) {
+                        setMode('list');
                         const candidateList = document.getElementById('candidate-list');
 
                         const existingItems = Array.from(candidateList.children);
@@ -238,6 +544,13 @@ const CANDIDATE_HTML_TAIL: &str = r##"
                     }
 
                     function updateSelection(index) {
+                        if (document.body.dataset.mode === 'tree') {
+                            if (treeState) {
+                                treeState.activeBranch = index;
+                                renderTree();
+                            }
+                            return;
+                        }
                         const candidateList = document.getElementById('candidate-list');
                         if (!candidateList.children.length || !candidateList.children[index]) {
                             return;
@@ -309,6 +622,7 @@ const CANDIDATE_HTML_TAIL: &str = r##"
                 </script>
             </head>
             <body style="margin: 0;">
+                <div id="tree"></div>
                 <main>
                     <ol id="candidate-list">
                     </ol>

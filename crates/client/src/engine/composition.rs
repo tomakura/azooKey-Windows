@@ -7,7 +7,7 @@ use crate::{
 };
 
 use super::{
-    clauses::ClauseSession,
+    clauses::{candidate_tree_view, ClauseSession},
     client_action::{ClientAction, SetSelectionType, SetTextType},
     full_width::{to_fullwidth, to_halfwidth},
     input_mode::InputMode,
@@ -294,7 +294,7 @@ impl TextServiceFactory {
                         candidates.sub_texts.insert(0, String::new());
                         candidates.corresponding_count.insert(
                             0,
-                            session.clauses[session.active].reading.chars().count() as i32,
+                            shared::grapheme_count(&session.clauses[session.active].reading) as i32,
                         );
                         candidates.is_prediction.insert(0, false);
                         candidates.clauses.insert(0, vec![]);
@@ -320,7 +320,11 @@ impl TextServiceFactory {
                 session.clauses[session.active + 1].pending = false;
             }
         }
-        ipc.set_candidates(&candidates)?;
+        // The tree follows the clause being converted, its boundaries, and the selection.
+        match session.tree_view(&candidates, selection) {
+            Some(view) => ipc.set_candidates_with_view(&candidates, view)?,
+            None => ipc.set_candidates(&candidates)?,
+        }
         ipc.set_selection(selection as i32)?;
         let (before, active, after) = session.display();
         self.set_clause_text(&before, &active, &after)?;
@@ -329,7 +333,8 @@ impl TextServiceFactory {
             let mut composition = service.borrow_mut_composition()?;
             composition.preview = format!("{before}{active}{after}");
             composition.suffix.clear();
-            composition.corresponding_count = composition.raw_hiragana.chars().count() as i32;
+            composition.corresponding_count =
+                shared::grapheme_count(&composition.raw_hiragana) as i32;
             composition.candidates = candidates;
             composition.selection_index = selection as i32;
             composition.state = CompositionState::Previewing;
@@ -440,10 +445,10 @@ impl TextServiceFactory {
                     ipc_service.show_window()?;
                 }
                 ClientAction::CommitCandidate => {
-                    let reading = raw_hiragana
-                        .chars()
+                    let reading: String = shared::graphemes(&raw_hiragana)
+                        .into_iter()
                         .take(corresponding_count.max(0) as usize)
-                        .collect::<String>();
+                        .collect();
                     if !reading.is_empty() && !preview.is_empty() {
                         ipc_service.commit_candidate(reading, preview.clone())?;
                     }
@@ -474,7 +479,7 @@ impl TextServiceFactory {
                     let hiragana = candidates.hiragana.clone();
                     let (text, sub_text) =
                         if !app_config.conversion.live_conversion || candidates.is_latin_input() {
-                            corresponding_count = hiragana.chars().count() as i32;
+                            corresponding_count = shared::grapheme_count(&hiragana) as i32;
                             (hiragana.clone(), String::new())
                         } else {
                             corresponding_count =
@@ -491,7 +496,7 @@ impl TextServiceFactory {
                     raw_hiragana = hiragana.clone();
 
                     self.set_text(&text, &sub_text)?;
-                    ipc_service.schedule_prediction(hiragana)?;
+                    ipc_service.schedule_prediction(&candidates)?;
                 }
                 ClientAction::RemoveText => {
                     candidates = ipc_service.remove_text()?;
@@ -516,7 +521,7 @@ impl TextServiceFactory {
 
                     let (text, sub_text) =
                         if !app_config.conversion.live_conversion || candidates.is_latin_input() {
-                            corresponding_count = hiragana.chars().count() as i32;
+                            corresponding_count = shared::grapheme_count(&hiragana) as i32;
                             (hiragana.clone(), String::new())
                         } else {
                             (text, sub_text)
@@ -528,7 +533,7 @@ impl TextServiceFactory {
                     raw_hiragana = hiragana.clone();
 
                     self.set_text(&text, &sub_text)?;
-                    ipc_service.schedule_prediction(hiragana)?;
+                    ipc_service.schedule_prediction(&candidates)?;
                 }
                 ClientAction::MoveCursor(_offset) => {
                     // TODO: I'll use azookey-kkc's composingText
@@ -598,6 +603,10 @@ impl TextServiceFactory {
                         }
                     };
 
+                    // The tree shows the chosen sentence's path; the list only moves its highlight.
+                    if let Some(view) = candidate_tree_view(&candidates, selection_index as usize) {
+                        ipc_service.set_candidates_with_view(&candidates, view)?;
+                    }
                     ipc_service.set_selection(selection_index)?;
                     let text = texts[selection_index as usize].clone();
                     let sub_text = sub_texts[selection_index as usize].clone();
@@ -623,7 +632,7 @@ impl TextServiceFactory {
                     let hiragana = candidates.hiragana.clone();
                     let (text, sub_text) =
                         if !app_config.conversion.live_conversion || candidates.is_latin_input() {
-                            corresponding_count = hiragana.chars().count() as i32;
+                            corresponding_count = shared::grapheme_count(&hiragana) as i32;
                             (hiragana.clone(), String::new())
                         } else {
                             corresponding_count =
@@ -641,7 +650,7 @@ impl TextServiceFactory {
                     suffix = sub_text.clone();
                     raw_hiragana = hiragana.clone();
 
-                    ipc_service.schedule_prediction(hiragana)?;
+                    ipc_service.schedule_prediction(&candidates)?;
                     self.update_pos()?;
 
                     transition = CompositionState::Composing;
@@ -658,7 +667,7 @@ impl TextServiceFactory {
                     self.set_text(&text, "")?;
                     preview = text;
                     suffix.clear();
-                    corresponding_count = raw_hiragana.chars().count() as i32;
+                    corresponding_count = shared::grapheme_count(&raw_hiragana) as i32;
                 }
             }
         }
