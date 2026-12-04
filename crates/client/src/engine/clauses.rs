@@ -69,7 +69,7 @@ pub fn rebuild_tree(
                             .cloned(),
                     )
                     .collect();
-                    branches.sort_by(|a, b| b.probability.cmp(&a.probability));
+                    branches.sort_by_key(|branch| std::cmp::Reverse(branch.probability));
                     TreeClauseNode {
                         text: text.clone(),
                         corresponding_count: *count,
@@ -127,7 +127,7 @@ pub fn candidate_tree_view(candidates: &Candidates, index: usize) -> Option<Tree
             .get(index)
             .filter(|subtext| !subtext.is_empty())
         {
-            clauses.push((subtext.clone(), subtext.chars().count() as i32));
+            clauses.push((subtext.clone(), shared::grapheme_count(subtext) as i32));
         }
         rebuild_tree(base, &clauses, None)
     };
@@ -141,7 +141,7 @@ impl ClauseSession {
             .get(index)
             .ok_or_else(|| anyhow::anyhow!("Missing selected candidate"))?;
         let count = candidates.corresponding_count[index] as usize;
-        let reading: Vec<_> = candidates.hiragana.chars().collect();
+        let reading = shared::graphemes(&candidates.hiragana);
         ensure!(
             count > 0 && count <= reading.len(),
             "Invalid candidate reading length"
@@ -155,7 +155,7 @@ impl ClauseSession {
                 "Invalid clause reading length"
             );
             clauses.push(Clause {
-                reading: reading[offset..end].iter().collect(),
+                reading: reading[offset..end].concat(),
                 text: clause.text.clone(),
                 pending: false,
             });
@@ -163,7 +163,7 @@ impl ClauseSession {
         }
         if clauses.is_empty() {
             clauses.push(Clause {
-                reading: reading[..count].iter().collect(),
+                reading: reading[..count].concat(),
                 text: text.clone(),
                 pending: false,
             });
@@ -180,7 +180,7 @@ impl ClauseSession {
         }
         if count < reading.len() {
             clauses.push(Clause {
-                reading: reading[count..].iter().collect(),
+                reading: reading[count..].concat(),
                 text: candidates.sub_texts[index].clone(),
                 pending: true,
             });
@@ -199,7 +199,12 @@ impl ClauseSession {
         let clauses: Vec<(String, i32)> = self
             .clauses
             .iter()
-            .map(|clause| (clause.text.clone(), clause.reading.chars().count() as i32))
+            .map(|clause| {
+                (
+                    clause.text.clone(),
+                    shared::grapheme_count(&clause.reading) as i32,
+                )
+            })
             .collect();
         Some(TreeView {
             tree: Some(rebuild_tree(
@@ -219,10 +224,13 @@ impl ClauseSession {
 
     pub fn resize(&mut self, offset: i32) -> bool {
         if offset < 0 {
-            if self.clauses[self.active].reading.chars().count() <= 1 {
+            let active_reading = self.clauses[self.active].reading.clone();
+            let clusters = shared::graphemes(&active_reading);
+            if clusters.len() <= 1 {
                 return false;
             }
-            let ch = self.clauses[self.active].reading.pop().unwrap();
+            let moved = clusters[clusters.len() - 1].to_string();
+            self.clauses[self.active].reading = clusters[..clusters.len() - 1].concat();
             if self.active + 1 == self.clauses.len() {
                 self.clauses.push(Clause {
                     reading: String::new(),
@@ -230,15 +238,20 @@ impl ClauseSession {
                     pending: true,
                 });
             }
-            self.clauses[self.active + 1].reading.insert(0, ch);
+            self.clauses[self.active + 1].reading.insert_str(0, &moved);
         } else {
             if self.active + 1 == self.clauses.len() {
                 return false;
             }
-            let ch = self.clauses[self.active + 1].reading.remove(0);
-            self.clauses[self.active].reading.push(ch);
-            if self.clauses[self.active + 1].reading.is_empty() {
+            let next_reading = self.clauses[self.active + 1].reading.clone();
+            let clusters = shared::graphemes(&next_reading);
+            let moved = clusters[0];
+            self.clauses[self.active].reading.push_str(moved);
+            let remaining = clusters[1..].concat();
+            if remaining.is_empty() {
                 self.clauses.remove(self.active + 1);
+            } else {
+                self.clauses[self.active + 1].reading = remaining;
             }
         }
         true
@@ -423,6 +436,69 @@ mod tests {
         };
         let view = candidate_tree_view(&emoji, 1).unwrap().tree.unwrap();
         assert_eq!(texts(&view), ["👩‍💻"]);
+
+        // ClauseSession also treats multi-scalar graphemes as one unit without splitting them.
+        let mut exact_session = ClauseSession::new(&emoji, 0).unwrap();
+        assert_eq!(exact_session.clauses.len(), 1);
+        assert_eq!(exact_session.clauses[0].reading, "👩‍💻");
+        assert!(!exact_session.clauses[0].pending);
+        assert!(!exact_session.resize(-1));
+        let exact_tree = exact_session.tree_view(&emoji, 0).unwrap().tree.unwrap();
+        assert_eq!(exact_tree.clauses.len(), 1);
+        assert_eq!(exact_tree.clauses[0].corresponding_count, 1);
+
+        // Partial conversion with a multi-scalar grapheme in the unconverted tail keeps unit alignment.
+        let partial_emoji = Candidates {
+            texts: vec!["今日".into(), "京".into()],
+            sub_texts: vec!["👩‍💻".into(), "👩‍💻".into()],
+            hiragana: "きょう👩‍💻".into(),
+            corresponding_count: vec![3, 3],
+            is_prediction: vec![false, false],
+            clauses: vec![vec![clause("今日", 3)], vec![clause("京", 3)]],
+            tree: Some(ConversionTree {
+                clauses: vec![node("今日", 3, 90, &[("京", 10)]), node("👩‍💻", 1, -1, &[])],
+                predictions: vec![],
+            }),
+            ..Candidates::default()
+        };
+        let second_view = candidate_tree_view(&partial_emoji, 1)
+            .unwrap()
+            .tree
+            .unwrap();
+        assert_eq!(texts(&second_view), ["京", "👩‍💻"]);
+        assert_eq!(
+            second_view
+                .clauses
+                .iter()
+                .map(|clause| clause.corresponding_count)
+                .collect::<Vec<_>>(),
+            [3, 1]
+        );
+        let mut partial_session = ClauseSession::new(&partial_emoji, 0).unwrap();
+        assert_eq!(partial_session.clauses.len(), 2);
+        assert_eq!(partial_session.clauses[0].reading, "きょう");
+        assert_eq!(partial_session.clauses[1].reading, "👩‍💻");
+        assert!(partial_session.clauses[1].pending);
+        assert!(partial_session.resize(1));
+        assert_eq!(partial_session.clauses.len(), 1);
+        assert_eq!(partial_session.clauses[0].reading, "きょう👩‍💻");
+        assert!(partial_session.resize(-1));
+        assert_eq!(partial_session.clauses.len(), 2);
+        assert_eq!(partial_session.clauses[0].reading, "きょう");
+        assert_eq!(partial_session.clauses[1].reading, "👩‍💻");
+        let partial_tree = partial_session
+            .tree_view(&partial_emoji, 0)
+            .unwrap()
+            .tree
+            .unwrap();
+        assert_eq!(
+            partial_tree
+                .clauses
+                .iter()
+                .map(|clause| clause.corresponding_count)
+                .collect::<Vec<_>>(),
+            [3, 1]
+        );
     }
 
     #[test]

@@ -1,7 +1,18 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub mod server_process;
+
+/// Split text into extended grapheme clusters, matching Swift's `String.count` / `Character` units.
+pub fn graphemes(text: &str) -> Vec<&str> {
+    text.graphemes(true).collect()
+}
+
+/// Count extended grapheme clusters so Rust reading lengths match Swift's `corresponding_count`.
+pub fn grapheme_count(text: &str) -> usize {
+    text.graphemes(true).count()
+}
 
 // Tonic's generated API requires its unboxed Status return type, and newer Clippy flags the
 // `#[must_use]` that async_trait adds to its generated service methods.

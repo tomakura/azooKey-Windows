@@ -138,8 +138,10 @@ fn align_tree(tree: Option<ConversionTree>, suggestions: &[Suggestion]) -> Optio
         },
     };
     if !top.subtext.is_empty() {
-        tree.clauses
-            .push(node(&top.subtext, top.subtext.chars().count() as i32));
+        tree.clauses.push(node(
+            &top.subtext,
+            shared::grapheme_count(&top.subtext) as i32,
+        ));
     }
     Some(tree)
 }
@@ -472,7 +474,7 @@ impl Engine {
                     .unwrap_or_else(|| Suggestion {
                         text: raw_input.to_string(),
                         subtext: String::new(),
-                        corresponding_count: reading.chars().count() as i32,
+                        corresponding_count: shared::grapheme_count(&reading) as i32,
                         is_prediction: false,
                         clauses: vec![],
                     });
@@ -520,7 +522,7 @@ impl Engine {
         suggestions.push(Suggestion {
             text: reading.clone(),
             subtext: String::new(),
-            corresponding_count: reading.chars().count() as i32,
+            corresponding_count: shared::grapheme_count(&reading) as i32,
             is_prediction: false,
             clauses: vec![],
         });
@@ -646,11 +648,20 @@ mod tests {
         assert_eq!(pending.clauses.len(), 3);
         assert_eq!(pending.clauses[2].text, "ですね");
         assert_eq!(pending.clauses[2].corresponding_count, 3);
-        // A multi-scalar grapheme (e.g. 👩‍💻) whose subtext is empty adds no empty pending clause.
+        // A multi-scalar grapheme (e.g. 👩‍💻) uses grapheme cluster counts like Swift.
         let emoji = suggestion("👩‍💻", 1, &[]);
         let emoji_tree = align_tree(None, &[emoji]).unwrap();
         assert_eq!(emoji_tree.clauses.len(), 1);
         assert_eq!(emoji_tree.clauses[0].text, "👩‍💻");
+        assert_eq!(emoji_tree.clauses[0].corresponding_count, 1);
+        let partial_emoji = Suggestion {
+            subtext: "👩‍💻".into(),
+            ..suggestion("今日", 3, &[("今日", 3)])
+        };
+        let partial_emoji_tree = align_tree(None, &[partial_emoji]).unwrap();
+        assert_eq!(partial_emoji_tree.clauses.len(), 2);
+        assert_eq!(partial_emoji_tree.clauses[1].text, "👩‍💻");
+        assert_eq!(partial_emoji_tree.clauses[1].corresponding_count, 1);
         assert!(align_tree(None, &[]).is_none());
     }
 

@@ -548,7 +548,7 @@ impl IPCService {
             + before;
         // The clauses after this one come before the text after the composition.
         let right_context = after.to_string() + &self.right_context()?;
-        let count = reading.chars().count() as i32;
+        let count = shared::grapheme_count(&reading) as i32;
         let request = shared::proto::ConvertTextRequest {
             reading,
             raw_input: String::new(),

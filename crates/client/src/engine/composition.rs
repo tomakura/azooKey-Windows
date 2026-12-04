@@ -294,7 +294,7 @@ impl TextServiceFactory {
                         candidates.sub_texts.insert(0, String::new());
                         candidates.corresponding_count.insert(
                             0,
-                            session.clauses[session.active].reading.chars().count() as i32,
+                            shared::grapheme_count(&session.clauses[session.active].reading) as i32,
                         );
                         candidates.is_prediction.insert(0, false);
                         candidates.clauses.insert(0, vec![]);
@@ -333,7 +333,8 @@ impl TextServiceFactory {
             let mut composition = service.borrow_mut_composition()?;
             composition.preview = format!("{before}{active}{after}");
             composition.suffix.clear();
-            composition.corresponding_count = composition.raw_hiragana.chars().count() as i32;
+            composition.corresponding_count =
+                shared::grapheme_count(&composition.raw_hiragana) as i32;
             composition.candidates = candidates;
             composition.selection_index = selection as i32;
             composition.state = CompositionState::Previewing;
@@ -444,10 +445,10 @@ impl TextServiceFactory {
                     ipc_service.show_window()?;
                 }
                 ClientAction::CommitCandidate => {
-                    let reading = raw_hiragana
-                        .chars()
+                    let reading: String = shared::graphemes(&raw_hiragana)
+                        .into_iter()
                         .take(corresponding_count.max(0) as usize)
-                        .collect::<String>();
+                        .collect();
                     if !reading.is_empty() && !preview.is_empty() {
                         ipc_service.commit_candidate(reading, preview.clone())?;
                     }
@@ -478,7 +479,7 @@ impl TextServiceFactory {
                     let hiragana = candidates.hiragana.clone();
                     let (text, sub_text) =
                         if !app_config.conversion.live_conversion || candidates.is_latin_input() {
-                            corresponding_count = hiragana.chars().count() as i32;
+                            corresponding_count = shared::grapheme_count(&hiragana) as i32;
                             (hiragana.clone(), String::new())
                         } else {
                             corresponding_count =
@@ -520,7 +521,7 @@ impl TextServiceFactory {
 
                     let (text, sub_text) =
                         if !app_config.conversion.live_conversion || candidates.is_latin_input() {
-                            corresponding_count = hiragana.chars().count() as i32;
+                            corresponding_count = shared::grapheme_count(&hiragana) as i32;
                             (hiragana.clone(), String::new())
                         } else {
                             (text, sub_text)
@@ -631,7 +632,7 @@ impl TextServiceFactory {
                     let hiragana = candidates.hiragana.clone();
                     let (text, sub_text) =
                         if !app_config.conversion.live_conversion || candidates.is_latin_input() {
-                            corresponding_count = hiragana.chars().count() as i32;
+                            corresponding_count = shared::grapheme_count(&hiragana) as i32;
                             (hiragana.clone(), String::new())
                         } else {
                             corresponding_count =
@@ -666,7 +667,7 @@ impl TextServiceFactory {
                     self.set_text(&text, "")?;
                     preview = text;
                     suffix.clear();
-                    corresponding_count = raw_hiragana.chars().count() as i32;
+                    corresponding_count = shared::grapheme_count(&raw_hiragana) as i32;
                 }
             }
         }
