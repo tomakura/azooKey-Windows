@@ -22,9 +22,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // against them.
         Ok("heldout") => include_str!("../../../docs/fixtures/conversion-quality-heldout.json"),
         Ok("heldout2") => include_str!("../../../docs/fixtures/conversion-quality-heldout2.json"),
+        // Text after the cursor; also written by GPT without seeing the implementation.
+        Ok("right") => include_str!("../../../docs/fixtures/conversion-quality-right.json"),
         _ => include_str!("../../../docs/fixtures/conversion-quality.json"),
     };
     let cases: Vec<Value> = serde_json::from_str(fixture)?;
+    // Compare the same build with and without the text after the cursor.
+    let use_right_context = std::env::var_os("AZOOKEY_IGNORE_RIGHT_CONTEXT").is_none();
     let channel = Endpoint::try_from("http://localhost")?
         .connect_with_connector(service_fn(|_| async {
             ClientOptions::new()
@@ -65,6 +69,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     reading,
                     raw_input: raw.into(),
                     context: case["context"].as_str().unwrap_or_default().into(),
+                    right_context: if use_right_context {
+                        case["right_context"].as_str().unwrap_or_default().into()
+                    } else {
+                        String::new()
+                    },
                     prediction_only: false,
                 })
                 .await?

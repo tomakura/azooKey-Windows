@@ -8,8 +8,8 @@ use windows::{
     core::{IUnknown, Interface},
     Win32::UI::TextServices::{
         ITfCompartmentMgr, ITfContext, ITfDocumentMgr, GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT,
-        TF_ANCHOR_START, TF_DEFAULT_SELECTION, TF_HALTCOND, TF_HF_OBJECT, TF_SELECTION,
-        TF_TF_MOVESTART, TS_SS_TRANSITORY,
+        TF_ANCHOR_END, TF_ANCHOR_START, TF_DEFAULT_SELECTION, TF_HALTCOND, TF_HF_OBJECT,
+        TF_SELECTION, TF_TF_MOVESTART, TS_SS_TRANSITORY,
     },
 };
 
@@ -112,7 +112,7 @@ impl TextServiceFactory {
             let context = text_service.context::<ITfContext>()?;
             let parent_context = self.to_parent_context_if_exists(Some(context))?;
 
-            let preceding_text = edit_session::<String>(
+            let surrounding_text = edit_session::<(String, String)>(
                 text_service.tid,
                 parent_context.clone(),
                 Rc::new({
@@ -132,12 +132,12 @@ impl TextServiceFactory {
                         )?;
 
                         if pfetched == 0 {
-                            return Ok(String::new());
+                            return Ok(Default::default());
                         }
 
                         let range = match pselection[0].range.as_ref() {
                             Some(range) => range.Clone()?,
-                            None => return Ok(String::new()),
+                            None => return Ok(Default::default()),
                         };
 
                         let mut preceding_range_shifted = 0;
@@ -176,12 +176,42 @@ impl TextServiceFactory {
                             &mut pcch,
                         )?;
 
-                        preceding_text(&pchtext[..pcch as usize])
+                        let preceding = preceding_text(&pchtext[..pcch as usize])?;
+
+                        // The selection sits at the end of the composition, so the text after it
+                        // is what the reading continues into. Failing to read it keeps the
+                        // preceding text.
+                        let following = (|| -> Result<String> {
+                            let following_range = range.Clone()?;
+                            following_range.Collapse(cookie, TF_ANCHOR_END)?;
+                            let mut following_range_shifted = 0;
+                            following_range.ShiftEnd(
+                                cookie,
+                                RIGHT_CONTEXT_UNITS as i32,
+                                &mut following_range_shifted,
+                                &halt_cond,
+                            )?;
+                            let mut pchtext = [0u16; RIGHT_CONTEXT_UNITS];
+                            let mut pcch = 0;
+                            following_range.GetText(
+                                cookie,
+                                TF_TF_MOVESTART,
+                                &mut pchtext,
+                                &mut pcch,
+                            )?;
+                            following_text(&pchtext[..pcch as usize])
+                        })()
+                        .unwrap_or_else(|error| {
+                            tracing::warn!("Failed to read text after the composition: {error:?}");
+                            String::new()
+                        });
+
+                        Ok((preceding, following))
                     }
                 }),
             )?;
 
-            let Some(preceding_text) = preceding_text else {
+            let Some((preceding_text, following_text)) = surrounding_text else {
                 return Ok(());
             };
 
@@ -189,7 +219,7 @@ impl TextServiceFactory {
                 return Ok(());
             };
 
-            ipc_service.set_context(preceding_text)?;
+            ipc_service.set_context(preceding_text, following_text)?;
 
             Ok(())
         })();
@@ -206,6 +236,22 @@ impl TextServiceFactory {
 /// converter's default 40 characters still disambiguates homophones.
 const CONTEXT_UNITS: usize = 128;
 
+/// zenz-v3.2 reads up to 40 characters after the cursor; the engine trims to that.
+const RIGHT_CONTEXT_UNITS: usize = 64;
+
+fn following_text(units: &[u16]) -> Result<String> {
+    // A bounded UTF-16 range may end in the middle of a surrogate pair.
+    let units = if units
+        .last()
+        .is_some_and(|unit| (0xD800..=0xDBFF).contains(unit))
+    {
+        &units[..units.len() - 1]
+    } else {
+        units
+    };
+    Ok(String::from_utf16(units)?)
+}
+
 fn preceding_text(units: &[u16]) -> Result<String> {
     // A bounded UTF-16 range may start in the middle of a surrogate pair.
     let units = if units
@@ -221,7 +267,7 @@ fn preceding_text(units: &[u16]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::preceding_text;
+    use super::{following_text, preceding_text};
 
     #[test]
     fn bounded_context_keeps_complete_unicode_characters() {
@@ -233,5 +279,16 @@ mod tests {
             "この仕様を確認した。𠮷田さんからの依頼です。"
         );
         assert!(preceding_text(&[0xD800]).is_err());
+        assert_eq!(following_text(&units).unwrap(), text);
+        assert_eq!(
+            following_text(&units[..units.len() - 1]).unwrap(),
+            "😀この仕様を確認した。𠮷田さんからの依頼です"
+        );
+        let cut = text.encode_utf16().position(|unit| unit == 0xDFB7).unwrap();
+        assert_eq!(
+            following_text(&units[..cut]).unwrap(),
+            "😀この仕様を確認した。"
+        );
+        assert!(following_text(&[0xDC00]).is_err());
     }
 }

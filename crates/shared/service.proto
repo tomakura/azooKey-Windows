@@ -94,6 +94,8 @@ message ConvertTextRequest {
   string context = 2;
   bool prediction_only = 3;
   string raw_input = 4;
+  // The rest of the line after the cursor, which the reading continues into.
+  string right_context = 5;
 }
 
 

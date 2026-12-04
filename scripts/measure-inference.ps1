@@ -8,7 +8,7 @@ param(
     [switch]$RequireGpuOffload,
     # A staged package such as build/release can stand in for an installed copy.
     [string]$PackageRoot = (Join-Path $env:ProgramFiles 'Azookey'),
-    [ValidateSet('default','hard','heldout','heldout2')][string]$QualitySet = 'default',
+    [ValidateSet('default','hard','heldout','heldout2','right')][string]$QualitySet = 'default',
     # Compare another Zenzai model without changing the package.
     [string]$ModelPath = ''
 )

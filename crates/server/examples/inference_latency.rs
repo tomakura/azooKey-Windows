@@ -47,6 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         String::new()
                     },
                     context: "日本語入力の動作を確認しています。".into(),
+                    right_context: String::new(),
                     prediction_only: false,
                 })
                 .await?

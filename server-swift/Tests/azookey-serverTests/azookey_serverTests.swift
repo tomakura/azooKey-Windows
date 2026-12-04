@@ -62,11 +62,20 @@ import KanaKanjiConverterModule
 
 /// Long readings leave less room for context and skip Zenzai before overrunning its batch.
 @Test func zenzaiContextFitsTheTokenBatch() {
-    #expect(zenzaiContextLength(reading: "") == 128)
-    #expect(zenzaiContextLength(reading: String(repeating: "あ", count: 128)) == 128)
-    #expect(zenzaiContextLength(reading: String(repeating: "あ", count: 150)) == 84)
-    #expect(zenzaiContextLength(reading: String(repeating: "あ", count: 192)) == 0)
-    #expect(zenzaiContextLength(reading: String(repeating: "あ", count: 193)) == nil)
+    func lengths(_ reading: Int, right: Int = 0) -> [Int]? {
+        zenzaiContextLengths(reading: String(repeating: "あ", count: reading),
+            rightContext: String(repeating: "い", count: right)).map { [$0.left, $0.right] }
+    }
+    #expect(lengths(0) == [128, 0])
+    #expect(lengths(128) == [128, 0])
+    #expect(lengths(150) == [84, 0])
+    #expect(lengths(192) == [0, 0])
+    #expect(lengths(193) == nil)
+    // Right context takes up to 40 characters before left context gets the rest.
+    #expect(lengths(0, right: 10) == [128, 10])
+    #expect(lengths(0, right: 100) == [128, 40])
+    #expect(lengths(150, right: 100) == [44, 40])
+    #expect(lengths(180, right: 100) == [0, 24])
 }
 
 @Test func mixedEnglishReading() {

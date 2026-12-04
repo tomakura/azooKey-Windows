@@ -59,6 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reading: reading.clone(),
                 raw_input: composed.raw_input,
                 context: String::new(),
+                right_context: String::new(),
                 prediction_only: true,
             };
             predictions.push(tokio::spawn(async move {
@@ -147,6 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     reading: composed.hiragana,
                     raw_input: composed.raw_input,
                     context: String::new(),
+                    right_context: String::new(),
                     prediction_only: false,
                 })
                 .await?
@@ -198,6 +200,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     reading: composed.hiragana,
                     raw_input: composed.raw_input,
                     context: String::new(),
+                    right_context: String::new(),
                     prediction_only: prediction,
                 })
                 .await?
@@ -257,6 +260,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reading: original.hiragana.clone(),
                 raw_input: original.raw_input.clone(),
                 context: String::new(),
+                right_context: String::new(),
                 prediction_only: false,
             })
             .await?
@@ -279,6 +283,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     reading,
                     raw_input: String::new(),
                     context: context.clone(),
+                    right_context: String::new(),
                     prediction_only: false,
                 })
                 .await?
@@ -306,6 +311,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     reading: chars[..count as usize].iter().collect(),
                     raw_input: String::new(),
                     context: String::new(),
+                    right_context: String::new(),
                     prediction_only: false,
                 })
                 .await?

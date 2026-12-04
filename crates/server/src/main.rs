@@ -115,6 +115,7 @@ impl AzookeyService for MyAzookeyService {
                     request.reading,
                     &request.raw_input,
                     &request.context,
+                    &request.right_context,
                     request.prediction_only,
                 )
             })
@@ -243,7 +244,7 @@ impl AzookeyService for MyAzookeyService {
         request: Request<SetContextRequest>,
     ) -> Result<Response<SetContextResponse>, Status> {
         let context = request.into_inner().context;
-        with_engine(|engine| engine.set_context(&context))?;
+        with_engine(|engine| engine.set_context(&context, ""))?;
         Ok(Response::new(SetContextResponse {}))
     }
 

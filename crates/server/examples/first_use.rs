@@ -61,6 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reading: reading.clone(),
                 raw_input: raw.into(),
                 context: context.into(),
+                right_context: String::new(),
                 prediction_only: true,
             })
             .await?
@@ -73,6 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 reading,
                 raw_input: raw.into(),
                 context: context.into(),
+                right_context: String::new(),
                 prediction_only: false,
             })
             .await?
