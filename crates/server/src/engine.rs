@@ -76,11 +76,7 @@ fn prefer_literal_latin(reading: &str, raw_input: &str) -> bool {
 /// The tree must describe the first conversion suggestion clause by clause, as the client splits it
 /// into clauses; otherwise it becomes one node per clause without statistics, so the candidate
 /// window never shows clauses the composition does not have.
-fn align_tree(
-    tree: Option<ConversionTree>,
-    suggestions: &[Suggestion],
-    reading: &str,
-) -> Option<ConversionTree> {
+fn align_tree(tree: Option<ConversionTree>, suggestions: &[Suggestion]) -> Option<ConversionTree> {
     let top = suggestions
         .iter()
         .find(|candidate| !candidate.is_prediction)?;
@@ -141,9 +137,9 @@ fn align_tree(
             predictions: vec![],
         },
     };
-    let rest = reading.chars().count() as i32 - top.corresponding_count;
-    if rest > 0 {
-        tree.clauses.push(node(&top.subtext, rest));
+    if !top.subtext.is_empty() {
+        tree.clauses
+            .push(node(&top.subtext, top.subtext.chars().count() as i32));
     }
     Some(tree)
 }
@@ -556,7 +552,7 @@ impl Engine {
         );
         let suggestions = normal;
         let tree = if include_tree {
-            align_tree(tree, &suggestions, &reading)
+            align_tree(tree, &suggestions)
         } else {
             None
         };
@@ -612,12 +608,8 @@ mod tests {
             is_prediction: true,
             ..suggestion("今日は晴れです", 6, &[])
         };
-        let aligned = align_tree(
-            Some(engine_tree.clone()),
-            &[prediction, sentence.clone()],
-            "きょうははれ",
-        )
-        .unwrap();
+        let aligned =
+            align_tree(Some(engine_tree.clone()), &[prediction, sentence.clone()]).unwrap();
         assert_eq!(aligned, engine_tree);
         // A registered word or literal Latin text placed first replaces the engine's path.
         let registered = suggestion("検証専用語", 6, &[]);
@@ -625,7 +617,6 @@ mod tests {
         let fallback = align_tree(
             Some(engine_tree.clone()),
             &[registered, sentence.clone(), date],
-            "きょうははれ",
         )
         .unwrap();
         assert_eq!(fallback.clauses.len(), 1);
@@ -643,7 +634,6 @@ mod tests {
         let split = align_tree(
             Some(tree(&[("今日", 3, 90), ("は晴れ", 3, 80)])),
             std::slice::from_ref(&sentence),
-            "きょうははれ",
         )
         .unwrap();
         assert_eq!(split, tree(&[("今日は", 4, -1), ("晴れ", 2, -1)]));
@@ -652,11 +642,16 @@ mod tests {
             subtext: "ですね".into(),
             ..sentence
         };
-        let pending = align_tree(Some(engine_tree), &[partial], "きょうははれですね").unwrap();
+        let pending = align_tree(Some(engine_tree), &[partial]).unwrap();
         assert_eq!(pending.clauses.len(), 3);
         assert_eq!(pending.clauses[2].text, "ですね");
         assert_eq!(pending.clauses[2].corresponding_count, 3);
-        assert!(align_tree(None, &[], "").is_none());
+        // A multi-scalar grapheme (e.g. 👩‍💻) whose subtext is empty adds no empty pending clause.
+        let emoji = suggestion("👩‍💻", 1, &[]);
+        let emoji_tree = align_tree(None, &[emoji]).unwrap();
+        assert_eq!(emoji_tree.clauses.len(), 1);
+        assert_eq!(emoji_tree.clauses[0].text, "👩‍💻");
+        assert!(align_tree(None, &[]).is_none());
     }
 
     #[test]
@@ -905,6 +900,30 @@ mod tests {
             .suggestions
             .iter()
             .any(|candidate| candidate.text == "検証専用語"));
+        // Combined tree + prediction requests return at least one prediction after normal items.
+        let combined_kode = engine
+            .convert_request(&ConvertTextRequest {
+                reading: "こで".into(),
+                raw_input: "kode".into(),
+                include_tree: true,
+                include_predictions: true,
+                ..ConvertTextRequest::default()
+            })
+            .unwrap();
+        assert!(combined_kode
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.is_prediction && candidate.text == "検証専用語"));
+        assert!(combined_kode
+            .suggestions
+            .iter()
+            .any(|candidate| !candidate.is_prediction));
+        assert!(combined_kode
+            .suggestions
+            .iter()
+            .skip_while(|candidate| !candidate.is_prediction)
+            .all(|candidate| candidate.is_prediction));
+        assert!(combined_kode.tree.is_some());
         engine.clear();
         config.conversion.prediction = false;
         config.write();

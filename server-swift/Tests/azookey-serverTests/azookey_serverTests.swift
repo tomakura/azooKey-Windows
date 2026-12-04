@@ -293,7 +293,13 @@ private func treeClauses(_ tree: [String: Any]) -> [[String: Any]] {
     #expect((single[0]["branches"] as? [Any])?.isEmpty == true)
     let registered = path([DicdataElement(word: "検証専用語", ruby: "キョウ", cid: CIDData.固有名詞.cid,
         mid: MIDData.一般.mid, value: -5, metadata: .isFromUserDictionary)], -5)
-    let snapshot = ConversionTreeSnapshot(best: top, paths: [top], nodes: [.init(start: 0, end: 1, word: "京", value: -11)])
+    let snapshot = ConversionTreeSnapshot(
+        best: top,
+        paths: [top],
+        draftPaths: [top],
+        zenzaiFixPrefixes: ["検証専用語"],
+        nodes: [.init(start: 0, end: 1, word: "京", value: -11)]
+    )
     let clauses = treeClauses(conversionTree(top: registered, text: "検証専用語", count: 3, snapshot: snapshot))
     #expect(clauses.count == 1)
     #expect(clauses[0]["zenzai_corrected"] as? Bool == false)

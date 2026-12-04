@@ -446,6 +446,7 @@ impl IPCService {
     /// A committed or abandoned composition leaves nothing to reuse: learning may change the
     /// next conversion of the same reading.
     fn clear_tree_state(&self) -> Result<()> {
+        self.cancel_prediction()?;
         self.tree_cache
             .lock()
             .map_err(|_| anyhow::anyhow!("Tree cache mutex poisoned"))?
@@ -489,9 +490,9 @@ impl IPCService {
                 .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))?,
             right_context.clone(),
         );
-        // A prediction made for other surrounding text must not be reused for the same reading.
+        // A prediction or preview tree made for other surrounding text must not be reused.
         if previous_context != context || previous_right_context != right_context {
-            self.cancel_prediction()?;
+            self.clear_tree_state()?;
         }
         Ok(())
     }
@@ -780,7 +781,7 @@ impl IPCService {
             time::sleep(Duration::from_millis(100)).await;
             let response = converter
                 .convert_text(shared::proto::ConvertTextRequest {
-                    reading,
+                    reading: reading.clone(),
                     raw_input: key.raw_input.clone(),
                     context: key.context.clone(),
                     right_context: key.right_context.clone(),
@@ -799,6 +800,55 @@ impl IPCService {
                     Ok(text) => text.into(),
                     Err(error) => {
                         tracing::error!("Failed to convert in the background: {error}");
+                        if !predict {
+                            return;
+                        }
+                        // Fall back to prediction-only conversion so external conversion errors do
+                        // not suppress typing predictions.
+                        let fallback = converter
+                            .convert_text(shared::proto::ConvertTextRequest {
+                                reading,
+                                raw_input: key.raw_input.clone(),
+                                context: key.context.clone(),
+                                right_context: key.right_context.clone(),
+                                prediction_only: true,
+                                include_tree: false,
+                                include_predictions: false,
+                            })
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|response| {
+                                response
+                                    .into_inner()
+                                    .composing_text
+                                    .ok_or_else(|| anyhow::anyhow!("composing_text is None"))
+                            })
+                            .map(Candidates::from)
+                            .map_err(|error| error.to_string());
+                        {
+                            let Ok(mut state) = state.lock() else {
+                                tracing::error!("Prediction mutex poisoned");
+                                return;
+                            };
+                            if state.request_id != id {
+                                return;
+                            }
+                            state.result = Some(fallback.clone());
+                        }
+                        let Ok(predictions) = fallback else {
+                            return;
+                        };
+                        if let Err(error) = window
+                            .set_candidate(window_candidates(
+                                &predictions,
+                                id,
+                                false,
+                                TreeView::default(),
+                            ))
+                            .await
+                        {
+                            tracing::error!("Failed to display fallback prediction: {error}");
+                        }
                         return;
                     }
                 };
@@ -807,23 +857,17 @@ impl IPCService {
             if let Some(tree) = tree.as_mut() {
                 tree.predictions = predictions.texts.clone();
             }
-            {
-                let Ok(mut state) = state.lock() else {
-                    tracing::error!("Prediction mutex poisoned");
-                    return;
-                };
-                if state.request_id != id {
-                    return;
-                }
-                if predict {
-                    state.result = Some(Ok(predictions));
-                }
-            }
-            if let Ok(mut cache) = cache.lock() {
-                cache.store(key, normal);
-            }
-            if let Ok(mut preview) = preview.lock() {
-                preview.clone_from(&tree);
+            if !store_background_tree(
+                &state,
+                &cache,
+                &preview,
+                &id,
+                key,
+                normal,
+                predict.then_some(predictions),
+                &tree,
+            ) {
+                return;
             }
             if let Err(error) = window
                 .set_candidate(window_candidates(
@@ -950,6 +994,38 @@ impl IPCService {
     }
 }
 
+/// Commit a background tree conversion under the prediction lock so a concurrent clear or commit
+/// cannot be overwritten by an older RPC completing after cancellation.
+#[allow(clippy::too_many_arguments)]
+fn store_background_tree(
+    state: &Mutex<PredictionState>,
+    cache: &Mutex<TreeCache>,
+    preview: &Mutex<Option<shared::proto::ConversionTree>>,
+    id: &str,
+    key: TreeKey,
+    normal: Candidates,
+    predictions: Option<Candidates>,
+    tree: &Option<shared::proto::ConversionTree>,
+) -> bool {
+    let Ok(mut state) = state.lock() else {
+        tracing::error!("Prediction mutex poisoned");
+        return false;
+    };
+    if state.request_id != id {
+        return false;
+    }
+    if let Some(predictions) = predictions {
+        state.result = Some(Ok(predictions));
+    }
+    if let Ok(mut cache) = cache.lock() {
+        cache.store(key, normal);
+    }
+    if let Ok(mut preview) = preview.lock() {
+        preview.clone_from(tree);
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1029,5 +1105,53 @@ mod tests {
         let typing = window_candidates(&candidates, "id".into(), true, TreeView::default());
         assert!(typing.tree.is_none());
         assert_eq!(typing.active_branch_index, None);
+    }
+
+    #[test]
+    fn cancelled_background_tree_never_repopulates_cache_or_preview() {
+        let state = Mutex::new(PredictionState {
+            request_id: "req-1".into(),
+            reading: "きょう".into(),
+            ..PredictionState::default()
+        });
+        let cache = Mutex::new(TreeCache::default());
+        let preview = Mutex::new(None);
+        let typed = key("きょう", "", "", "kyou");
+        let normal = Candidates {
+            texts: vec!["今日".into()],
+            tree: Some(ConversionTree::default()),
+            ..Candidates::default()
+        };
+        let tree = Some(ConversionTree::default());
+
+        // Simulating clear_tree_state cancelling the request before the RPC returns.
+        state.lock().unwrap().request_id.clear();
+        assert!(!store_background_tree(
+            &state,
+            &cache,
+            &preview,
+            "req-1",
+            typed.clone(),
+            normal.clone(),
+            Some(Candidates::default()),
+            &tree,
+        ));
+        assert!(cache.lock().unwrap().get(&typed).is_none());
+        assert!(preview.lock().unwrap().is_none());
+
+        // Matching request_id commits prediction, cache, and preview atomically under the lock.
+        state.lock().unwrap().request_id = "req-2".into();
+        assert!(store_background_tree(
+            &state,
+            &cache,
+            &preview,
+            "req-2",
+            typed.clone(),
+            normal,
+            Some(Candidates::default()),
+            &tree,
+        ));
+        assert!(cache.lock().unwrap().get(&typed).is_some());
+        assert!(preview.lock().unwrap().is_some());
     }
 }

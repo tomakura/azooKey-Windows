@@ -57,13 +57,8 @@ pub fn rebuild_tree(
             let mut node = match base {
                 Some(node) if node.text == *text => node.clone(),
                 // Another choice for the same reading: the engine's choice becomes an alternative.
-                Some(node) => TreeClauseNode {
-                    text: text.clone(),
-                    corresponding_count: *count,
-                    probability: probability(text),
-                    zenzai_corrected: false,
-                    high_confidence: false,
-                    branches: std::iter::once(TreeBranch {
+                Some(node) => {
+                    let mut branches: Vec<TreeBranch> = std::iter::once(TreeBranch {
                         text: node.text.clone(),
                         probability: node.probability,
                     })
@@ -73,8 +68,17 @@ pub fn rebuild_tree(
                             .filter(|branch| branch.text != *text)
                             .cloned(),
                     )
-                    .collect(),
-                },
+                    .collect();
+                    branches.sort_by(|a, b| b.probability.cmp(&a.probability));
+                    TreeClauseNode {
+                        text: text.clone(),
+                        corresponding_count: *count,
+                        probability: probability(text),
+                        zenzai_corrected: false,
+                        high_confidence: false,
+                        branches,
+                    }
+                }
                 None => TreeClauseNode {
                     text: text.clone(),
                     corresponding_count: *count,
@@ -118,9 +122,12 @@ pub fn candidate_tree_view(candidates: &Candidates, index: usize) -> Option<Tree
         if clauses.is_empty() {
             clauses.push((candidates.texts[index].clone(), count));
         }
-        let rest = candidates.hiragana.chars().count() as i32 - count;
-        if rest > 0 {
-            clauses.push((candidates.sub_texts[index].clone(), rest));
+        if let Some(subtext) = candidates
+            .sub_texts
+            .get(index)
+            .filter(|subtext| !subtext.is_empty())
+        {
+            clauses.push((subtext.clone(), subtext.chars().count() as i32));
         }
         rebuild_tree(base, &clauses, None)
     };
@@ -378,6 +385,44 @@ mod tests {
         assert_eq!(tree.clauses[1].probability, 73);
         assert_eq!(tree.clauses[1].branches[0].text, "晴れ");
         assert!(candidate_tree_view(&Candidates::default(), 0).is_none());
+    }
+
+    #[test]
+    fn inactive_clause_branches_stay_sorted_by_probability_and_empty_subtext_adds_no_clause() {
+        let base = ConversionTree {
+            clauses: vec![node(
+                "A",
+                2,
+                8,
+                &[("B", 40), ("C", 25), ("D", 15), ("E", 12)],
+            )],
+            predictions: vec![],
+        };
+        let rebuilt = rebuild_tree(&base, &[("E".into(), 2)], None);
+        assert_eq!(
+            rebuilt.clauses[0]
+                .branches
+                .iter()
+                .map(|branch| (branch.text.as_str(), branch.probability))
+                .collect::<Vec<_>>(),
+            [("B", 40), ("C", 25), ("D", 15), ("A", 8)]
+        );
+        // A multi-scalar grapheme like 👩‍💻 has corresponding_count 1 in Swift and empty subtext.
+        let emoji = Candidates {
+            texts: vec!["技術者".into(), "👩‍💻".into()],
+            sub_texts: vec![String::new(), String::new()],
+            hiragana: "👩‍💻".into(),
+            corresponding_count: vec![1, 1],
+            is_prediction: vec![false, false],
+            clauses: vec![vec![], vec![]],
+            tree: Some(ConversionTree {
+                clauses: vec![node("技術者", 1, 80, &[("👩‍💻", 20)])],
+                predictions: vec![],
+            }),
+            ..Candidates::default()
+        };
+        let view = candidate_tree_view(&emoji, 1).unwrap().tree.unwrap();
+        assert_eq!(texts(&view), ["👩‍💻"]);
     }
 
     #[test]

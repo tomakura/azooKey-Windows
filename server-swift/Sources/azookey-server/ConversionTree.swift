@@ -112,13 +112,15 @@ func conversionTree(top: Candidate, text: String, count: Int, snapshot: Conversi
         let alternatives = zip(entries, percentages).filter { $0.0.key != span.text }
         let branches = alternatives.prefix(treeBranchLimit).map { ["text": $0.0.key, "probability": $0.1] as [String: Any] }
         var corrected = false
-        if let draft {
-            corrected = draftText(draft.data, start: span.rubyStart, end: span.rubyStart + span.rubyCount) != span.text
-        } else {
-            // Without a draft, the clause where Zenzai asked for a fix is the corrected one.
-            let range = textOffset ..< textOffset + span.text.count
-            corrected = snapshot.zenzaiFixPrefixes.contains { prefix in
-                !prefix.isEmpty && text.hasPrefix(prefix) && range.contains(prefix.count - 1)
+        if aligned {
+            if let draft {
+                corrected = draftText(draft.data, start: span.rubyStart, end: span.rubyStart + span.rubyCount) != span.text
+            } else {
+                // Without a draft, the clause where Zenzai asked for a fix is the corrected one.
+                let range = textOffset ..< textOffset + span.text.count
+                corrected = snapshot.zenzaiFixPrefixes.contains { prefix in
+                    !prefix.isEmpty && text.hasPrefix(prefix) && range.contains(prefix.count - 1)
+                }
             }
         }
         let confident = !corrected && probability >= 90 && alternatives.allSatisfy { $0.1 < 10 }
