@@ -5,6 +5,7 @@ use azookey_server::TonicNamedPipeServer;
 use engine::Engine;
 use shared::proto::azookey_service_server::{AzookeyService, AzookeyServiceServer};
 use shared::proto::*;
+use std::process::Stdio;
 use std::sync::Mutex;
 use tonic::{transport::Server, Request, Response, Status};
 use tonic_reflection::server::Builder as ReflectionBuilder;
@@ -15,6 +16,15 @@ static RESTART_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 static RESTART: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static SHUTDOWN: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Write diagnostic lines without panicking if the parent closed or detached stdout.
+fn write_log_line(writer: &mut impl std::io::Write, args: std::fmt::Arguments<'_>) {
+    let _ = writeln!(writer, "{args}");
+}
+
+fn log_stdout(args: std::fmt::Arguments<'_>) {
+    write_log_line(&mut std::io::stdout(), args);
+}
 
 /// Saving rewrites every learning file, so write once after commits pause instead of per commit.
 fn schedule_learning_save() {
@@ -135,22 +145,28 @@ impl AzookeyService for MyAzookeyService {
         _: Request<RestartEngineRequest>,
     ) -> Result<Response<EngineStatusResponse>, Status> {
         use std::os::windows::process::CommandExt;
-        let mut pending = RESTART_CHILD
-            .lock()
-            .map_err(|_| Status::internal("Restart mutex poisoned"))?;
         let mut command =
             restart_command().map_err(|error| Status::failed_precondition(error.to_string()))?;
+        // Detach stdio so the replacement never inherits a broken pipe from an exited parent.
         command
             .args(["--wait-for-process", &std::process::id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .creation_flags(0x08000000);
-        let pid = restart::spawn_replacement(&mut pending, command).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                Status::already_exists(error.to_string())
-            } else {
-                Status::internal(format!("Failed to start replacement engine: {error}"))
-            }
-        })?;
-        println!("AzookeyServer replacement started: {pid}");
+        let pid = {
+            let mut pending = RESTART_CHILD
+                .lock()
+                .map_err(|_| Status::internal("Restart mutex poisoned"))?;
+            restart::spawn_replacement(&mut pending, command).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Status::already_exists(error.to_string())
+                } else {
+                    Status::internal(format!("Failed to start replacement engine: {error}"))
+                }
+            })?
+        };
+        log_stdout(format_args!("AzookeyServer replacement started: {pid}"));
         // Only a successful spawn may shut down the old server. The child waits for our exit.
         RESTART.notify_one();
         Ok(Response::new(EngineStatusResponse {
@@ -278,7 +294,7 @@ impl AzookeyService for MyAzookeyService {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     wait_for_previous_process()?;
     let started = std::time::Instant::now();
-    println!("AzookeyServer started");
+    log_stdout(format_args!("AzookeyServer started"));
     let current_exe = std::env::current_exe()?;
     let parent_dir = current_exe
         .parent()
@@ -286,10 +302,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = Engine::new(parent_dir).map_err(std::io::Error::other)?;
     *ENGINE.lock().map_err(|_| "Engine mutex poisoned")? = Some(engine);
     // The elapsed time covers dictionary, model, and warm-up; compare it across builds.
-    println!(
+    log_stdout(format_args!(
         "AzookeyServer listening after {} ms",
         started.elapsed().as_millis()
-    );
+    ));
     let mut server = tokio::spawn(
         Server::builder()
             .add_service(AzookeyServiceServer::new(MyAzookeyService))
@@ -321,4 +337,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Close every old named-pipe handle before the child initializes its listener.
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct BrokenPipeWriter;
+
+    impl std::io::Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "The pipe is being closed",
+            ))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn logging_ignores_broken_pipe_without_panicking() {
+        let mut writer = BrokenPipeWriter;
+        write_log_line(
+            &mut writer,
+            format_args!("AzookeyServer replacement started: 1234"),
+        );
+
+        let mut buffer = Vec::new();
+        write_log_line(
+            &mut buffer,
+            format_args!("AzookeyServer listening after 42 ms"),
+        );
+        assert_eq!(
+            String::from_utf8(buffer).unwrap(),
+            "AzookeyServer listening after 42 ms\n"
+        );
+    }
 }

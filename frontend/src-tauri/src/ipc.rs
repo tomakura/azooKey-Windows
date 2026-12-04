@@ -136,11 +136,15 @@ pub fn restart_engine(service: Option<IPCService>, directory: &Path) -> Result<I
                             .unwrap_or(false);
                         if !alive {
                             use std::os::windows::process::CommandExt;
+                            use std::process::Stdio;
                             child = Some(
                                 shared::server_process::server_command(
                                     directory,
                                     &shared::AppConfig::read().zenzai.backend,
                                 )?
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
                                 .creation_flags(0x08000000)
                                 .spawn()?,
                             );

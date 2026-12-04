@@ -3,13 +3,16 @@ use std::{
     process::{Child, Command},
 };
 
-/// Retain a replacement only after it starts, so a failed launch remains retryable.
+/// Retain a live replacement only after it starts, so a failed or exited launch remains retryable.
 pub fn spawn_replacement(pending: &mut Option<Child>, mut command: Command) -> io::Result<u32> {
-    if pending.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "Engine restart is already in progress",
-        ));
+    if let Some(existing) = pending.as_mut() {
+        if existing.try_wait()?.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Engine restart is already in progress",
+            ));
+        }
+        *pending = None;
     }
     let child = command.spawn()?;
     let pid = child.id();
@@ -20,10 +23,22 @@ pub fn spawn_replacement(pending: &mut Option<Child>, mut command: Command) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Stdio;
 
-    /// Verify a failed executable launch remains retryable and a successful launch cannot be duplicated.
+    /// Spawn a tiny command that waits until its stdin pipe closes so liveness tests are deterministic.
+    fn waiting_command() -> Command {
+        let mut command = Command::new("cmd");
+        command
+            .args(["/C", "set /p _="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// Verify a failed launch is retryable, a live launch cannot be duplicated, and an exited launch clears cleanly.
     #[test]
-    fn spawn_failure_can_be_retried_without_a_pending_restart() {
+    fn spawn_failure_and_exited_replacement_can_be_retried_while_live_blocks_duplicates() {
         let missing = std::env::temp_dir()
             .join(format!("azookey-missing-executable-{}", std::process::id()))
             .join("server.exe");
@@ -31,10 +46,7 @@ mod tests {
         assert!(spawn_replacement(&mut pending, Command::new(missing)).is_err());
         assert!(pending.is_none());
 
-        // The test executable's help path exits without starting the engine or other tests.
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command.arg("--help").stdout(std::process::Stdio::null());
-        let pid = spawn_replacement(&mut pending, command).unwrap();
+        let pid = spawn_replacement(&mut pending, waiting_command()).unwrap();
         assert_eq!(pending.as_ref().unwrap().id(), pid);
         assert_eq!(
             spawn_replacement(&mut pending, Command::new("unused"))
@@ -43,6 +55,14 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(pending.as_ref().unwrap().id(), pid);
-        assert!(pending.as_mut().unwrap().wait().unwrap().success());
+
+        // Closing stdin makes the waiting child exit, allowing a retry.
+        drop(pending.as_mut().unwrap().stdin.take());
+        assert!(pending.as_mut().unwrap().wait().is_ok());
+
+        let retry_pid = spawn_replacement(&mut pending, waiting_command()).unwrap();
+        assert_ne!(retry_pid, pid);
+        drop(pending.as_mut().unwrap().stdin.take());
+        assert!(pending.as_mut().unwrap().wait().is_ok());
     }
 }

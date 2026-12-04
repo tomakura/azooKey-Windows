@@ -1,4 +1,8 @@
+// The launcher starts ui.exe via ShellExecuteEx for UIAccess, so release builds must not open a console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::cmp::max;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -46,9 +50,9 @@ pub enum UserEvent {
 async fn main() -> anyhow::Result<()> {
     // Without UIAccess the candidate window still works, but stays behind elevated windows.
     match check_for_ui_access() {
-        Ok(true) => println!("UIAccess is enabled"),
-        Ok(false) => println!("UIAccess is not enabled"),
-        Err(error) => println!("Failed to query UIAccess: {error}"),
+        Ok(true) => log_stdout(format_args!("UIAccess is enabled")),
+        Ok(false) => log_stdout(format_args!("UIAccess is not enabled")),
+        Err(error) => log_stdout(format_args!("Failed to query UIAccess: {error}")),
     }
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event()
@@ -65,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
 
     // start grpc server
     tokio::spawn(async move {
-        println!("WindowServer listening");
+        log_stdout(format_args!("WindowServer listening"));
         Server::builder()
             .add_service(WindowServiceServer::new(grpc_service))
             .serve_with_incoming(TonicNamedPipeServer::new("azookey_ui"))
@@ -258,9 +262,9 @@ async fn main() -> anyhow::Result<()> {
                             let mut task_guard = match task_guard.try_lock() {
                                 Ok(guard) => guard,
                                 Err(_) => {
-                                    eprintln!(
+                                    log_stderr(format_args!(
                                         "Warning: Failed to lock task_guard, skipping cleanup"
-                                    );
+                                    ));
                                     return;
                                 }
                             };
@@ -450,6 +454,15 @@ async fn main() -> anyhow::Result<()> {
             _ => (),
         }
     });
+}
+
+/// Ignore broken/detached stdio handles so GUI builds never panic on diagnostic logs.
+fn log_stdout(args: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stdout(), "{args}");
+}
+
+fn log_stderr(args: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr(), "{args}");
 }
 
 fn webview_data_directory_from(

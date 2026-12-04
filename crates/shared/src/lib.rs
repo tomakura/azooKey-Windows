@@ -74,6 +74,58 @@ pub fn verify_pipe_server(handle: std::os::windows::io::RawHandle) -> std::io::R
     Ok(())
 }
 
+/// Probe a named pipe in this session and return the hosting server's PID, or `Ok(None)` if absent.
+pub fn pipe_server_process_id(name: &str) -> std::io::Result<Option<u32>> {
+    use windows::{
+        core::HSTRING,
+        Win32::{
+            Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY},
+            Storage::FileSystem::{
+                CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+                FILE_SHARE_WRITE, OPEN_EXISTING,
+            },
+            System::Pipes::GetNamedPipeServerProcessId,
+        },
+    };
+
+    let path = HSTRING::from(pipe_path(name));
+    for attempt in 0..10 {
+        let handle = unsafe {
+            CreateFileW(
+                &path,
+                FILE_READ_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        };
+        match handle {
+            Ok(handle) => {
+                let result = (|| {
+                    verify_pipe_server(handle.0)?;
+                    let mut pid = 0;
+                    unsafe { GetNamedPipeServerProcessId(handle, &mut pid) }
+                        .map_err(std::io::Error::other)?;
+                    Ok(Some(pid))
+                })();
+                let _ = unsafe { CloseHandle(handle) };
+                return result;
+            }
+            Err(error) if error.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(None),
+            Err(error) if error.code() == ERROR_PIPE_BUSY.to_hresult() && attempt < 9 => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => return Err(std::io::Error::other(error)),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        format!("Pipe {name} stayed busy"),
+    ))
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct ZenzaiConfig {
     #[serde(default)]
@@ -405,6 +457,19 @@ mod tests {
         let _server = ServerOptions::new().create(&name).unwrap();
         let client = ClientOptions::new().open(&name).unwrap();
         verify_pipe_server(client.as_raw_handle()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pipe_server_process_id_reports_absent_and_active_pipes() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let base = format!("azookey_pid_probe_{}", std::process::id());
+        assert_eq!(pipe_server_process_id(&base).unwrap(), None);
+        let full = pipe_path(&base);
+        let _server = ServerOptions::new().create(&full).unwrap();
+        assert_eq!(
+            pipe_server_process_id(&base).unwrap(),
+            Some(std::process::id())
+        );
     }
 
     #[test]
