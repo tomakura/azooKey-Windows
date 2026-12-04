@@ -475,14 +475,24 @@ impl IPCService {
     }
 
     pub fn set_context(&mut self, context: String, right_context: String) -> anyhow::Result<()> {
-        *self
-            .context
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))? = context;
-        *self
-            .right_context
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))? = right_context;
+        let previous_context = std::mem::replace(
+            &mut *self
+                .context
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))?,
+            context.clone(),
+        );
+        let previous_right_context = std::mem::replace(
+            &mut *self
+                .right_context
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))?,
+            right_context.clone(),
+        );
+        // A prediction made for other surrounding text must not be reused for the same reading.
+        if previous_context != context || previous_right_context != right_context {
+            self.cancel_prediction()?;
+        }
         Ok(())
     }
 
