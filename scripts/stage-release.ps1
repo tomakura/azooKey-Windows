@@ -44,6 +44,7 @@ Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $lice
 Copy-Item -LiteralPath (Join-Path $repo 'server-swift/Sources/azookey-server/Resources/SCOWL-LICENSE.txt') -Destination (Join-Path $licenses 'scowl.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'server-swift/azooKey_dictionary_storage/LICENSE') -Destination (Join-Path $licenses 'dictionary.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'server-swift/.build/checkouts/AzooKeyKanaKanjiConverter/LICENSE') -Destination (Join-Path $licenses 'converter.txt')
+Copy-Item -LiteralPath (Join-Path $repo 'licenses/zenz.txt') -Destination (Join-Path $licenses 'zenz.txt')
 Get-ChildItem -LiteralPath $output -File -Recurse | ForEach-Object {
     [pscustomobject]@{ path = $_.FullName.Substring($output.Length + 1); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash; bytes = $_.Length }
 } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $output 'manifest.json') -Encoding utf8

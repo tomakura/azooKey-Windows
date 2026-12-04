@@ -44,6 +44,8 @@
 
 ## Zenzai
 
+同梱のモデルはzenz-v3.2-small（CC BY-SA 4.0）です。出典は[licenses/zenz.txt](licenses/zenz.txt)を参照してください。
+
 ### 変換プロファイル
 設定で変換プロファイルを指定すると、プロファイルに応じた変換候補が表示されます。
 
