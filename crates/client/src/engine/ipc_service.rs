@@ -2,6 +2,7 @@ use anyhow::Result;
 use hyper_util::rt::TokioIo;
 use shared::proto::{
     azookey_service_client::AzookeyServiceClient, window_service_client::WindowServiceClient,
+    ConversionTree,
 };
 use std::os::windows::io::AsRawHandle as _;
 use std::{
@@ -28,9 +29,104 @@ pub struct IPCService {
     context: Arc<Mutex<String>>,
     right_context: Arc<Mutex<String>>,
     raw_input: Arc<Mutex<String>>,
+    tree_cache: Arc<Mutex<TreeCache>>,
+    // The last tree shown while typing, kept on screen until the next one arrives.
+    preview_tree: Arc<Mutex<Option<ConversionTree>>>,
 }
 
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+
+/// The inputs a normal conversion depends on; any change makes a cached tree stale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeKey {
+    pub reading: String,
+    pub context: String,
+    pub right_context: String,
+    pub raw_input: String,
+}
+
+/// The last normal conversion made with a tree, reused when Space or an arrow key follows
+/// without any change to the reading or its context.
+#[derive(Debug, Default)]
+pub struct TreeCache {
+    entry: Option<(TreeKey, Candidates)>,
+}
+
+impl TreeCache {
+    pub fn get(&self, key: &TreeKey) -> Option<Candidates> {
+        self.entry
+            .as_ref()
+            .filter(|(cached, _)| cached == key)
+            .map(|(_, candidates)| candidates.clone())
+    }
+
+    pub fn store(&mut self, key: TreeKey, candidates: Candidates) {
+        self.entry = Some((key, candidates));
+    }
+
+    pub fn clear(&mut self) {
+        self.entry = None;
+    }
+}
+
+/// What the tree-style candidate window highlights.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TreeView {
+    pub tree: Option<ConversionTree>,
+    /// The clause being converted; -1 for the whole conversion.
+    pub active_clause: Option<i32>,
+    /// The selected candidate; None while typing.
+    pub active_branch: Option<i32>,
+}
+
+impl TreeView {
+    /// The whole conversion with `selection` among the candidate list.
+    pub fn whole(tree: Option<ConversionTree>, selection: Option<i32>) -> Self {
+        Self {
+            tree,
+            active_clause: Some(-1),
+            active_branch: selection,
+        }
+    }
+}
+
+fn tree_settings() -> (bool, bool) {
+    let config = shared::AppConfig::read_cached();
+    (
+        config.appearance.is_tree(),
+        config.appearance.tree_live_preview,
+    )
+}
+
+/// Split a response that also carries predictions into the conversion and the predictions.
+fn split_predictions(candidates: Candidates) -> (Candidates, Candidates) {
+    let mut normal = Candidates {
+        hiragana: candidates.hiragana.clone(),
+        raw_input: candidates.raw_input.clone(),
+        tree: candidates.tree.clone(),
+        ..Candidates::default()
+    };
+    let mut predictions = Candidates {
+        hiragana: candidates.hiragana.clone(),
+        raw_input: candidates.raw_input.clone(),
+        ..Candidates::default()
+    };
+    for index in 0..candidates.texts.len() {
+        let target = if candidates.is_prediction[index] {
+            &mut predictions
+        } else {
+            &mut normal
+        };
+        target.texts.push(candidates.texts[index].clone());
+        target.sub_texts.push(candidates.sub_texts[index].clone());
+        target
+            .corresponding_count
+            .push(candidates.corresponding_count[index]);
+        target.is_prediction.push(candidates.is_prediction[index]);
+        target.clauses.push(candidates.clauses[index].clone());
+    }
+    (normal, predictions)
+}
 
 #[derive(Debug, Default)]
 struct PredictionState {
@@ -62,6 +158,7 @@ impl From<shared::proto::ComposingText> for Candidates {
             hiragana: text.hiragana,
             raw_input: text.raw_input,
             clauses: text.suggestions.iter().map(|s| s.clauses.clone()).collect(),
+            tree: text.tree,
         }
     }
 }
@@ -70,6 +167,7 @@ fn window_candidates(
     candidates: &Candidates,
     request_id: String,
     activate: bool,
+    view: TreeView,
 ) -> shared::proto::SetCandidateRequest {
     shared::proto::SetCandidateRequest {
         candidates: candidates.texts.clone(),
@@ -88,9 +186,9 @@ fn window_candidates(
             .collect(),
         request_id,
         activate,
-        tree: None,
-        active_clause_index: None,
-        active_branch_index: None,
+        tree: view.tree,
+        active_clause_index: view.active_clause,
+        active_branch_index: view.active_branch,
     }
 }
 
@@ -103,6 +201,8 @@ pub struct Candidates {
     pub is_prediction: Vec<bool>,
     pub raw_input: String,
     pub clauses: Vec<Vec<shared::proto::ConversionClause>>,
+    /// The first conversion split into clauses, when the tree style asked for it.
+    pub tree: Option<ConversionTree>,
 }
 
 impl Candidates {
@@ -174,6 +274,8 @@ impl IPCService {
             context: Arc::default(),
             right_context: Arc::default(),
             raw_input: Arc::default(),
+            tree_cache: Arc::default(),
+            preview_tree: Arc::default(),
         })
     }
 }
@@ -222,6 +324,7 @@ impl IPCService {
                     .iter()
                     .map(|s| s.corresponding_count)
                     .collect(),
+                tree: None,
             }
         } else {
             anyhow::bail!("composing_text is None");
@@ -268,6 +371,7 @@ impl IPCService {
                     .iter()
                     .map(|s| s.corresponding_count)
                     .collect(),
+                tree: None,
             }
         } else {
             anyhow::bail!("composing_text is None");
@@ -279,6 +383,7 @@ impl IPCService {
     #[tracing::instrument]
     pub fn clear_text(&mut self) -> anyhow::Result<()> {
         self.set_candidates(&Candidates::default())?;
+        self.clear_tree_state()?;
         let request = tonic::Request::new(shared::proto::ClearTextRequest { preview_only: true });
         let _response = self
             .runtime
@@ -329,12 +434,44 @@ impl IPCService {
                     .iter()
                     .map(|s| s.corresponding_count)
                     .collect(),
+                tree: None,
             }
         } else {
             anyhow::bail!("composing_text is None");
         };
 
         Ok(candidates)
+    }
+
+    /// A committed or abandoned composition leaves nothing to reuse: learning may change the
+    /// next conversion of the same reading.
+    fn clear_tree_state(&self) -> Result<()> {
+        self.tree_cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Tree cache mutex poisoned"))?
+            .clear();
+        *self
+            .preview_tree
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Tree mutex poisoned"))? = None;
+        Ok(())
+    }
+
+    fn tree_key(&self, reading: &str) -> Result<TreeKey> {
+        Ok(TreeKey {
+            reading: reading.to_string(),
+            context: self
+                .context
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))?
+                .clone(),
+            right_context: self.right_context()?,
+            raw_input: self
+                .raw_input
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Input mutex poisoned"))?
+                .clone(),
+        })
     }
 
     pub fn set_context(&mut self, context: String, right_context: String) -> anyhow::Result<()> {
@@ -428,6 +565,8 @@ impl IPCService {
     }
 
     pub fn convert_text(&mut self, reading: String, prediction: bool) -> Result<Candidates> {
+        let include_tree = !prediction && tree_settings().0;
+        let key = self.tree_key(&reading)?;
         let cached = {
             let state = self
                 .prediction
@@ -439,51 +578,85 @@ impl IPCService {
                 None
             }
         };
+        // The background conversion made while typing already answered this request.
+        let tree_hit = if include_tree {
+            self.tree_cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Tree cache mutex poisoned"))?
+                .get(&key)
+        } else {
+            None
+        };
         self.set_candidates(&Candidates::default())?;
         if let Some(result) = cached {
             return result.map_err(anyhow::Error::msg);
         }
-        let context = self
-            .context
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))?
-            .clone();
-        let raw_input = self
-            .raw_input
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Input mutex poisoned"))?
-            .clone();
+        if let Some(candidates) = tree_hit {
+            return Ok(candidates);
+        }
         let request = shared::proto::ConvertTextRequest {
             reading,
-            raw_input,
-            context,
-            right_context: self.right_context()?,
+            raw_input: key.raw_input.clone(),
+            context: key.context.clone(),
+            right_context: key.right_context.clone(),
             prediction_only: prediction,
-            include_tree: false,
+            include_tree,
             include_predictions: false,
         };
         let response = self
             .runtime
             .clone()
             .block_on(self.azookey_client.convert_text(request))?;
-        Ok(response
+        let candidates: Candidates = response
             .into_inner()
             .composing_text
             .ok_or_else(|| anyhow::anyhow!("composing_text is None"))?
-            .into())
+            .into();
+        if include_tree {
+            self.tree_cache
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Tree cache mutex poisoned"))?
+                .store(key, candidates.clone());
+        }
+        Ok(candidates)
     }
 
-    pub fn schedule_prediction(&mut self, reading: String) -> Result<()> {
+    /// Show what follows a keystroke: the live conversion's tree at once, or with live
+    /// conversion off a tree converted in the background, and predictions when they arrive.
+    pub fn schedule_prediction(&mut self, typed: &Candidates) -> Result<()> {
         self.cancel_prediction()?;
+        let reading = typed.hiragana.clone();
         let id = request_id();
+        let (tree_style, live_preview) = tree_settings();
+        let config = shared::AppConfig::read_cached();
+        let background_tree =
+            tree_style && live_preview && !config.conversion.live_conversion && !reading.is_empty();
+        let shown_tree = if background_tree {
+            self.preview_tree
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Tree mutex poisoned"))?
+                .clone()
+        } else if tree_style {
+            typed.tree.clone()
+        } else {
+            None
+        };
+        let has_tree = shown_tree.is_some();
         self.runtime
             .clone()
             .block_on(self.window_client.set_candidate(window_candidates(
                 &Candidates::default(),
                 id.clone(),
                 true,
+                TreeView {
+                    tree: shown_tree,
+                    ..TreeView::default()
+                },
             )))?;
-        if reading.is_empty() || !shared::AppConfig::read_cached().conversion.prediction {
+        if background_tree {
+            return self.schedule_tree(reading, id);
+        }
+        if reading.is_empty() || !config.conversion.prediction {
             return Ok(());
         }
         let context = self
@@ -544,14 +717,25 @@ impl IPCService {
             }
             let candidates = match result {
                 Ok(candidates) => candidates,
+                // A failure would replace the tree, which still shows the conversion.
+                Err(error) if has_tree => {
+                    tracing::error!("Failed to predict: {error}");
+                    return;
+                }
                 Err(error) => Candidates {
                     texts: vec!["予測を取得できませんでした".into()],
                     sub_texts: vec![error],
                     ..Candidates::default()
                 },
             };
+            // The window adds these to the tree it shows as the prediction banner.
             if let Err(error) = window
-                .set_candidate(window_candidates(&candidates, id, false))
+                .set_candidate(window_candidates(
+                    &candidates,
+                    id,
+                    false,
+                    TreeView::default(),
+                ))
                 .await
             {
                 tracing::error!("Failed to display prediction: {error}");
@@ -564,7 +748,97 @@ impl IPCService {
         Ok(())
     }
 
+    /// With live conversion off, convert once in the background after typing pauses, and keep
+    /// the result for Space and the arrow keys. Typing never waits for it.
+    fn schedule_tree(&mut self, reading: String, id: String) -> Result<()> {
+        let key = self.tree_key(&reading)?;
+        let predict = shared::AppConfig::read_cached().conversion.prediction;
+        {
+            let mut state = self
+                .prediction
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Prediction mutex poisoned"))?;
+            state.request_id = id.clone();
+            state.reading = reading.clone();
+        }
+        let state = self.prediction.clone();
+        let cache = self.tree_cache.clone();
+        let preview = self.preview_tree.clone();
+        let mut converter = self.azookey_client.clone();
+        let mut window = self.window_client.clone();
+        let task = self.runtime.spawn(async move {
+            time::sleep(Duration::from_millis(100)).await;
+            let response = converter
+                .convert_text(shared::proto::ConvertTextRequest {
+                    reading,
+                    raw_input: key.raw_input.clone(),
+                    context: key.context.clone(),
+                    right_context: key.right_context.clone(),
+                    prediction_only: false,
+                    include_tree: true,
+                    include_predictions: predict,
+                })
+                .await;
+            let candidates: Candidates =
+                match response.map_err(anyhow::Error::from).and_then(|response| {
+                    response
+                        .into_inner()
+                        .composing_text
+                        .ok_or_else(|| anyhow::anyhow!("composing_text is None"))
+                }) {
+                    Ok(text) => text.into(),
+                    Err(error) => {
+                        tracing::error!("Failed to convert in the background: {error}");
+                        return;
+                    }
+                };
+            let (normal, predictions) = split_predictions(candidates);
+            let mut tree = normal.tree.clone();
+            if let Some(tree) = tree.as_mut() {
+                tree.predictions = predictions.texts.clone();
+            }
+            {
+                let Ok(mut state) = state.lock() else {
+                    tracing::error!("Prediction mutex poisoned");
+                    return;
+                };
+                if state.request_id != id {
+                    return;
+                }
+                if predict {
+                    state.result = Some(Ok(predictions));
+                }
+            }
+            if let Ok(mut cache) = cache.lock() {
+                cache.store(key, normal);
+            }
+            if let Ok(mut preview) = preview.lock() {
+                preview.clone_from(&tree);
+            }
+            if let Err(error) = window
+                .set_candidate(window_candidates(
+                    &Candidates::default(),
+                    id,
+                    false,
+                    TreeView {
+                        tree,
+                        ..TreeView::default()
+                    },
+                ))
+                .await
+            {
+                tracing::error!("Failed to display the conversion tree: {error}");
+            }
+        });
+        self.prediction
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Prediction mutex poisoned"))?
+            .task = Some(task.abort_handle());
+        Ok(())
+    }
+
     pub fn commit_candidate(&mut self, reading: String, text: String) -> anyhow::Result<()> {
+        self.clear_tree_state()?;
         let request = tonic::Request::new(shared::proto::CommitCandidateRequest { reading, text });
         let _response = self
             .runtime
@@ -590,6 +864,7 @@ impl IPCService {
     #[tracing::instrument]
     pub fn hide_window(&mut self) -> anyhow::Result<()> {
         self.set_candidates(&Candidates::default())?;
+        self.clear_tree_state()?;
         let request = tonic::Request::new(shared::proto::EmptyResponse {});
         self.runtime
             .clone()
@@ -623,8 +898,18 @@ impl IPCService {
 
     #[tracing::instrument]
     pub fn set_candidates(&mut self, candidates: &Candidates) -> anyhow::Result<()> {
+        let view = TreeView::whole(candidates.tree.clone(), Some(0));
+        self.set_candidates_with_view(candidates, view)
+    }
+
+    #[tracing::instrument]
+    pub fn set_candidates_with_view(
+        &mut self,
+        candidates: &Candidates,
+        view: TreeView,
+    ) -> anyhow::Result<()> {
         self.cancel_prediction()?;
-        let request = tonic::Request::new(window_candidates(candidates, request_id(), true));
+        let request = tonic::Request::new(window_candidates(candidates, request_id(), true, view));
         self.runtime
             .clone()
             .block_on(self.window_client.set_candidate(request))?;
@@ -652,5 +937,87 @@ impl IPCService {
             .block_on(self.window_client.set_input_mode(request))?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(reading: &str, context: &str, right_context: &str, raw_input: &str) -> TreeKey {
+        TreeKey {
+            reading: reading.into(),
+            context: context.into(),
+            right_context: right_context.into(),
+            raw_input: raw_input.into(),
+        }
+    }
+
+    #[test]
+    fn cached_tree_is_reused_only_for_the_same_reading_and_context() {
+        let mut cache = TreeCache::default();
+        let typed = key("きょう", "昨日は", "です", "kyou");
+        let converted = Candidates {
+            texts: vec!["今日".into()],
+            tree: Some(ConversionTree::default()),
+            ..Candidates::default()
+        };
+        assert!(cache.get(&typed).is_none());
+        cache.store(typed.clone(), converted);
+        assert_eq!(cache.get(&typed).unwrap().texts, ["今日"]);
+        for changed in [
+            key("きょうは", "昨日は", "です", "kyouha"),
+            key("きょう", "明日は", "です", "kyou"),
+            key("きょう", "昨日は", "でした", "kyou"),
+            key("きょう", "昨日は", "です", "kyo u"),
+        ] {
+            assert!(cache.get(&changed).is_none(), "{changed:?}");
+        }
+        cache.clear();
+        assert!(cache.get(&typed).is_none());
+    }
+
+    #[test]
+    fn background_results_split_into_conversion_and_predictions() {
+        let combined = Candidates {
+            texts: vec!["今日".into(), "京".into(), "今日は".into()],
+            sub_texts: vec![String::new(); 3],
+            hiragana: "きょう".into(),
+            corresponding_count: vec![3, 3, 3],
+            is_prediction: vec![false, false, true],
+            raw_input: "kyou".into(),
+            clauses: vec![vec![]; 3],
+            tree: Some(ConversionTree::default()),
+        };
+        let (normal, predictions) = split_predictions(combined);
+        assert_eq!(normal.texts, ["今日", "京"]);
+        assert!(normal.is_prediction.iter().all(|prediction| !prediction));
+        assert!(normal.tree.is_some());
+        assert_eq!(predictions.texts, ["今日は"]);
+        assert_eq!(predictions.is_prediction, [true]);
+        assert!(predictions.tree.is_none());
+        assert_eq!(predictions.hiragana, "きょう");
+    }
+
+    #[test]
+    fn window_request_carries_the_tree_focus() {
+        let candidates = Candidates {
+            texts: vec!["今日".into()],
+            sub_texts: vec![String::new()],
+            is_prediction: vec![false],
+            ..Candidates::default()
+        };
+        let request = window_candidates(
+            &candidates,
+            "id".into(),
+            true,
+            TreeView::whole(Some(ConversionTree::default()), Some(0)),
+        );
+        assert!(request.tree.is_some());
+        assert_eq!(request.active_clause_index, Some(-1));
+        assert_eq!(request.active_branch_index, Some(0));
+        let typing = window_candidates(&candidates, "id".into(), true, TreeView::default());
+        assert!(typing.tree.is_none());
+        assert_eq!(typing.active_branch_index, None);
     }
 }
