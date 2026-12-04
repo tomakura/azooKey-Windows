@@ -126,7 +126,9 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Push-Location server-swift
         try {
-          swift test -c release -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          # Swift Testing's Foundation overlay is built from its interface without the STL macro
+          # and fails under MSVC 14.52; the tests do not use it.
+          swift test -c release -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally { Pop-Location }
         cargo test -p azookey-server --example engine_lifecycle -- --include-ignored --nocapture
