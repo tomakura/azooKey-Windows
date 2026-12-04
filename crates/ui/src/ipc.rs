@@ -208,6 +208,7 @@ mod tests {
                     candidate_items: vec![],
                     request_id: id.into(),
                     activate,
+                    ..Default::default()
                 }))
                 .await
                 .unwrap();

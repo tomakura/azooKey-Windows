@@ -63,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 context: context.into(),
                 right_context: String::new(),
                 prediction_only: true,
+                ..Default::default()
             })
             .await?
             .into_inner();
@@ -76,6 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 context: context.into(),
                 right_context: String::new(),
                 prediction_only: false,
+                ..Default::default()
             })
             .await?
             .into_inner()

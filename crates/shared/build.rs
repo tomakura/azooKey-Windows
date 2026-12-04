@@ -14,6 +14,18 @@ fn main() {
     tonic_build::configure()
         .build_server(true)
         .type_attribute("azookey.ConversionClause", "#[derive(serde::Deserialize)]")
+        .type_attribute(
+            "azookey.ConversionTree",
+            "#[derive(serde::Deserialize, serde::Serialize)] #[serde(default)]",
+        )
+        .type_attribute(
+            "azookey.TreeClauseNode",
+            "#[derive(serde::Deserialize, serde::Serialize)] #[serde(default)]",
+        )
+        .type_attribute(
+            "azookey.TreeBranch",
+            "#[derive(serde::Deserialize, serde::Serialize)] #[serde(default)]",
+        )
         .file_descriptor_set_path(PathBuf::from(out_dir).join("azookey_service_descriptor.bin"))
         .compile_protos(
             &[

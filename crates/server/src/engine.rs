@@ -82,6 +82,7 @@ pub fn edit_reading(text: &str, operation: i32, count: i32) -> Result<ComposingT
         hiragana: unsafe { take_text(EditReading(text.as_ptr(), operation, count)) },
         suggestions: vec![],
         raw_input: unsafe { take_text(GetReadingInput()) },
+        tree: None,
     })
 }
 
@@ -236,6 +237,7 @@ impl Engine {
                 hiragana: reading,
                 suggestions: vec![],
                 raw_input: raw_input.to_string(),
+                tree: None,
             });
         }
         self.collect_candidates(reading, Some(prediction), raw_input)
@@ -252,6 +254,7 @@ impl Engine {
                 hiragana: reading,
                 suggestions: vec![],
                 raw_input: raw_input.to_string(),
+                tree: None,
             });
         }
         let mut count = 0;
@@ -295,6 +298,7 @@ impl Engine {
                 hiragana: reading,
                 suggestions,
                 raw_input: raw_input.to_string(),
+                tree: None,
             });
         }
         if snapshot == Some(false) {
@@ -410,6 +414,7 @@ impl Engine {
             hiragana: reading,
             suggestions,
             raw_input: raw_input.to_string(),
+            tree: None,
         })
     }
 }

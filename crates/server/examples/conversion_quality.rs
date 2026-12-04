@@ -75,6 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         String::new()
                     },
                     prediction_only: false,
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()

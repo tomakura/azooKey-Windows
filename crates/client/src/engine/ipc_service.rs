@@ -88,6 +88,9 @@ fn window_candidates(
             .collect(),
         request_id,
         activate,
+        tree: None,
+        active_clause_index: None,
+        active_branch_index: None,
     }
 }
 
@@ -404,6 +407,8 @@ impl IPCService {
             context,
             right_context,
             prediction_only: prediction,
+            include_tree: false,
+            include_predictions: false,
         };
         let mut response = self
             .runtime
@@ -454,6 +459,8 @@ impl IPCService {
             context,
             right_context: self.right_context()?,
             prediction_only: prediction,
+            include_tree: false,
+            include_predictions: false,
         };
         let response = self
             .runtime
@@ -511,6 +518,8 @@ impl IPCService {
                         context,
                         right_context,
                         prediction_only: true,
+                        include_tree: false,
+                        include_predictions: false,
                     })
                     .await?;
                 Ok::<Candidates, anyhow::Error>(

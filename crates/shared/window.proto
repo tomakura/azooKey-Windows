@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package window;
 
+import "service.proto";
+
 // 候補ウィンドウの位置を示すメッセージ
 message WindowPosition {
   int32 top = 1;
@@ -26,6 +28,13 @@ message SetCandidateRequest {
   repeated CandidateItem candidate_items = 2;
   string request_id = 3;
   bool activate = 4;
+  // Shown instead of the list when the candidate window style is "tree".
+  optional azookey.ConversionTree tree = 5;
+  // The clause being converted; unset or -1 shows the whole conversion.
+  optional int32 active_clause_index = 6;
+  // The selected candidate, in the active clause's branches or the candidate list; unset
+  // while typing.
+  optional int32 active_branch_index = 7;
 }
 
 // 変換候補を選択するメッセージ

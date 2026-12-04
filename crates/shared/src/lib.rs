@@ -7,8 +7,15 @@ pub mod server_process;
 // `#[must_use]` that async_trait adds to its generated service methods.
 #[allow(clippy::result_large_err, clippy::double_must_use)]
 pub mod proto {
-    include!(concat!(env!("OUT_DIR"), "/azookey.rs"));
-    include!(concat!(env!("OUT_DIR"), "/window.rs"));
+    // The window package refers to the tree messages as `super::azookey::*`.
+    pub mod azookey {
+        include!(concat!(env!("OUT_DIR"), "/azookey.rs"));
+    }
+    pub mod window {
+        include!(concat!(env!("OUT_DIR"), "/window.rs"));
+    }
+    pub use azookey::*;
+    pub use window::*;
     pub const FILE_DESCRIPTOR_SET: &[u8] =
         tonic::include_file_descriptor_set!("azookey_service_descriptor");
 }

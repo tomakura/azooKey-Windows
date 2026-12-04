@@ -39,6 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     subtext: String::new(),
                 },
             ],
+            ..Default::default()
         })
         .await?;
     client
