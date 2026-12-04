@@ -1,0 +1,17 @@
+diff --git a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzContext.swift b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzContext.swift
+--- a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzContext.swift
++++ b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/Zenz/ZenzContext.swift
+@@ -120,6 +120,13 @@
+     }
+ 
+     private func getLogits(tokens: [llama_token], logits_start_index: Int = 0, seqId: llama_seq_id = 0) -> UnsafeMutablePointer<Float>? {
++        // The batch below holds 512 tokens and llama_batch_add has no bounds check; a long prompt
++        // (user dictionary words, a long candidate) would write past it. Skip before touching the
++        // KV cache so the cached input stays consistent.
++        guard tokens.count <= min(512, Int(llama_n_ctx(context))) else {
++            debug("error: \(tokens.count) tokens exceed the 512-token batch")
++            return nil
++        }
+         let currentPrevInput = self.prevInputBySeq[seqId] ?? []
+         var effectivePrevInput = currentPrevInput
+ 
