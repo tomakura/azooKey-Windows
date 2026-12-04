@@ -115,6 +115,7 @@ impl AzookeyService for MyAzookeyService {
                     request.reading,
                     &request.raw_input,
                     &request.context,
+                    &request.right_context,
                     request.prediction_only,
                 )
             })
@@ -243,7 +244,7 @@ impl AzookeyService for MyAzookeyService {
         request: Request<SetContextRequest>,
     ) -> Result<Response<SetContextResponse>, Status> {
         let context = request.into_inner().context;
-        with_engine(|engine| engine.set_context(&context))?;
+        with_engine(|engine| engine.set_context(&context, ""))?;
         Ok(Response::new(SetContextResponse {}))
     }
 
@@ -284,6 +285,7 @@ impl AzookeyService for MyAzookeyService {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     wait_for_previous_process()?;
+    let started = std::time::Instant::now();
     println!("AzookeyServer started");
     let current_exe = std::env::current_exe()?;
     let parent_dir = current_exe
@@ -291,7 +293,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Failed to resolve server directory")?;
     let engine = Engine::new(parent_dir).map_err(std::io::Error::other)?;
     *ENGINE.lock().map_err(|_| "Engine mutex poisoned")? = Some(engine);
-    println!("AzookeyServer listening");
+    // The elapsed time covers dictionary, model, and warm-up; compare it across builds.
+    println!(
+        "AzookeyServer listening after {} ms",
+        started.elapsed().as_millis()
+    );
     let mut server = tokio::spawn(
         Server::builder()
             .add_service(AzookeyServiceServer::new(MyAzookeyService))

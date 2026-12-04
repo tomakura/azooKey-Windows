@@ -1,0 +1,38 @@
+diff --git a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift
+index 808e378..202aed9 100644
+--- a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift
++++ b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift
+@@ -99,6 +99,9 @@ extension Kana2Kanji {
+             eosNode.prevs = insertedCandidates.map(\.0)
+         }
+         var inferenceLimit = inferenceLimit
++        // A retry candidate is reused without inference, so when it comes up as the limit runs
++        // out nothing has checked it; one extra evaluation keeps "子供と公園で遊" from being shown.
++        var usedRetryEvaluation = false
+         while true {
+             let start = Date()
+             let preprocessedLattice: Lattice?
+@@ -141,10 +144,15 @@ extension Kana2Kanji {
+             }
+ 
+             debug("Constrained draft modeling", -start.timeIntervalSinceNow)
++            var isRetry = false
+             reviewLoop: while true {
+                 // resultsを更新
+                 // ここでN-Bestも並び変えていることになる
+                 insertedCandidates.insert((draftResult.result.prevs[index], candidate), at: 0)
++                if inferenceLimit == 0, isRetry, !usedRetryEvaluation {
++                    usedRetryEvaluation = true
++                    inferenceLimit = 1
++                }
+                 if inferenceLimit == 0 {
+                     debug("inference limit! \(candidate.text) is used for excuse")
+                     // When inference occurs more than maximum times, then just return result at this point
+@@ -213,6 +221,7 @@ extension Kana2Kanji {
+                 case .retry(let candidateIndex):
+                     index = candidateIndex
+                     candidate = candidates[candidateIndex]
++                    isRetry = true
+                 }
+             }
+         }

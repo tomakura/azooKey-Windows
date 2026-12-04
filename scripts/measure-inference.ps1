@@ -4,12 +4,17 @@ param(
     [string]$SwiftDll,
     [string]$ServerExe,
     [ValidateRange(1,8)][int]$InferenceLimit = 1,
-    [ValidateSet('inference_latency','conversion_quality','input_latency')][string]$Benchmark = 'inference_latency',
-    [switch]$RequireGpuOffload
+    [ValidateSet('inference_latency','conversion_quality','input_latency','first_use')][string]$Benchmark = 'inference_latency',
+    [switch]$RequireGpuOffload,
+    # A staged package such as build/release can stand in for an installed copy.
+    [string]$PackageRoot = (Join-Path $env:ProgramFiles 'Azookey'),
+    [ValidateSet('default','hard','heldout','heldout2','right')][string]$QualitySet = 'default',
+    # Compare another Zenzai model without changing the package.
+    [string]$ModelPath = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$installed = Join-Path $env:ProgramFiles 'Azookey'
+$installed = (Resolve-Path -LiteralPath $PackageRoot).Path
 $root = Join-Path $repo ('target/verification/inference-' + $Label + '-' + $Backend)
 $engine = Join-Path $root 'engine'
 $profile = Join-Path $root 'profile'
@@ -35,11 +40,14 @@ foreach ($directory in (Get-ChildItem -LiteralPath $resourceRoot -Directory -Fil
 }
 $model = Join-Path $engine 'zenz.gguf'
 if (!(Test-Path -LiteralPath $model)) { New-Item -ItemType HardLink -Path $model -Target (Join-Path $installed 'zenz.gguf') | Out-Null }
-$config = Get-Content -LiteralPath (Join-Path $installed 'settings.json') -Raw | ConvertFrom-Json
+$settings = Join-Path $installed 'settings.json'
+# A staged package has no settings.json; the installer ships the repository default.
+if (!(Test-Path -LiteralPath $settings)) { $settings = Join-Path $repo 'settings.json' }
+$config = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
 $config.zenzai.enable = $true
 $config.zenzai.backend = $Backend
 $config.zenzai.inference_limit = $InferenceLimit
-$config.zenzai.model_path = ''
+$config.zenzai.model_path = if ($ModelPath) { (Resolve-Path -LiteralPath $ModelPath).Path } else { '' }
 $config.conversion.live_conversion = $false
 $config.learning.enable = $false
 $config | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $profile 'Azookey/settings.json') -Encoding utf8
@@ -50,10 +58,12 @@ if ($Benchmark -eq 'input_latency') {
 $originalAppdata = $env:APPDATA
 $originalPath = $env:PATH
 $originalInstance = $env:AZOOKEY_INSTANCE
+$originalQualitySet = $env:AZOOKEY_QUALITY_SET
 $server = $null
 try {
     $env:APPDATA = $profile
     $env:AZOOKEY_INSTANCE = 'inference-' + $Label + '-' + $Backend
+    $env:AZOOKEY_QUALITY_SET = $QualitySet
     # A fresh DLL links against the repository's llama.lib, so pair it with the matching llama.dll.
     $llamaRoot = if ($SwiftDll) { $repo } else { $installed }
     $env:PATH = (Join-Path $llamaRoot ('llama_' + $Backend)) + ';' + $originalPath
@@ -85,5 +95,6 @@ try {
     $env:APPDATA = $originalAppdata
     $env:PATH = $originalPath
     $env:AZOOKEY_INSTANCE = $originalInstance
+    $env:AZOOKEY_QUALITY_SET = $originalQualitySet
 }
 Get-Content -LiteralPath (Join-Path $root 'results.json')

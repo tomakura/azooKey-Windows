@@ -257,10 +257,11 @@ impl TextServiceFactory {
             _ => unreachable!(),
         }
         if query {
-            let (before, _, _) = session.display();
+            let (before, _, after) = session.display();
             candidates = ipc.convert_clause(
                 session.clauses[session.active].reading.clone(),
                 &before,
+                &after,
                 prediction,
             )?;
             if candidates.texts.is_empty() {
@@ -273,9 +274,11 @@ impl TextServiceFactory {
                 session
                     .clauses
                     .splice(session.active..=session.active, expanded.clauses);
+                // The expanded clauses now follow the active one.
                 candidates = ipc.convert_clause(
                     session.clauses[session.active].reading.clone(),
                     &before,
+                    &session.display().2,
                     false,
                 )?;
                 choose_first = true;
@@ -307,7 +310,12 @@ impl TextServiceFactory {
                     .iter()
                     .map(|clause| clause.text.as_str())
                     .collect();
-                let next_candidates = ipc.convert_clause(next.reading.clone(), &before, false)?;
+                let after: String = session.clauses[session.active + 2..]
+                    .iter()
+                    .map(|clause| clause.text.as_str())
+                    .collect();
+                let next_candidates =
+                    ipc.convert_clause(next.reading.clone(), &before, &after, false)?;
                 session.clauses[session.active + 1].text = next_candidates.texts[0].clone();
                 session.clauses[session.active + 1].pending = false;
             }
@@ -568,6 +576,9 @@ impl TextServiceFactory {
                     corresponding_count = candidates.corresponding_count[0];
                     preview = candidates.texts[0].clone();
                     suffix = candidates.sub_texts[0].clone();
+                    // The engine may complete the reading (a final "n" to "ん"); commit
+                    // learning and F6-F8 must use the reading the candidates were made from.
+                    raw_hiragana = candidates.hiragana.clone();
                     self.set_text(&preview, &suffix)?;
                     ipc_service.set_selection(0)?;
                 }

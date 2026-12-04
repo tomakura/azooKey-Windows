@@ -20,7 +20,7 @@ struct FFICandidate {
 
 unsafe extern "C" {
     fn Initialize(path: *const c_char, use_zenzai: bool) -> *mut c_char;
-    fn SetContext(context: *const c_char);
+    fn SetContext(context: *const c_char, right_context: *const c_char);
     fn AppendText(input: *const c_char, cursor: *mut c_int) -> *mut c_char;
     fn RemoveText(cursor: *mut c_int) -> *mut c_char;
     fn MoveCursor(offset: c_int, cursor: *mut c_int) -> *mut c_char;
@@ -204,13 +204,16 @@ impl Engine {
         }
     }
 
-    pub fn set_context(&mut self, text: &str) -> Result<(), String> {
+    pub fn set_context(&mut self, text: &str, right: &str) -> Result<(), String> {
         let text = text
             .rsplit(['\r', '\n'])
             .find(|line| !line.is_empty())
             .unwrap_or_default();
+        // Only the rest of the line is what the reading continues into.
+        let right = right.split(['\r', '\n']).next().unwrap_or_default();
         let context = c_string(text)?;
-        unsafe { SetContext(context.as_ptr()) };
+        let right_context = c_string(right)?;
+        unsafe { SetContext(context.as_ptr(), right_context.as_ptr()) };
         self.context = text.to_string();
         Ok(())
     }
@@ -224,9 +227,10 @@ impl Engine {
         reading: String,
         raw_input: &str,
         context: &str,
+        right_context: &str,
         prediction: bool,
     ) -> Result<ComposingText, String> {
-        self.set_context(context)?;
+        self.set_context(context, right_context)?;
         if prediction && !self.config.conversion.prediction {
             return Ok(ComposingText {
                 hiragana: reading,
@@ -239,7 +243,7 @@ impl Engine {
 
     fn collect_candidates(
         &mut self,
-        reading: String,
+        mut reading: String,
         snapshot: Option<bool>,
         raw_input: &str,
     ) -> Result<ComposingText, String> {
@@ -262,6 +266,12 @@ impl Engine {
             };
             for index in 0..count as usize {
                 let candidate = &**pointer.add(index);
+                // Explicit conversion may complete the reading, such as a final "n" to "ん".
+                if index == 0 && snapshot == Some(false) {
+                    reading = CStr::from_ptr(candidate.hiragana)
+                        .to_string_lossy()
+                        .into_owned();
+                }
                 suggestions.push(Suggestion {
                     text: CStr::from_ptr(candidate.text)
                         .to_string_lossy()
@@ -454,6 +464,7 @@ mod tests {
                 "きょうはいいてんきですね".into(),
                 "kyouhaiitenkidesune",
                 "",
+                "",
                 false,
             )
             .unwrap();
@@ -478,7 +489,9 @@ mod tests {
                 .sum::<i32>(),
             candidate.corresponding_count
         );
-        let today = engine.convert("きょう".into(), "kyou", "", false).unwrap();
+        let today = engine
+            .convert("きょう".into(), "kyou", "", "", false)
+            .unwrap();
         assert_eq!(today.suggestions[0].text, "今日");
         let dates = azookey_converter::dynamic_candidates("きょう");
         assert!(today
@@ -505,7 +518,7 @@ mod tests {
         assert_eq!(preview.raw_input, "kanji");
         assert!(preview.suggestions.is_empty());
         let normal = engine
-            .convert(preview.hiragana, &preview.raw_input, "", false)
+            .convert(preview.hiragana, &preview.raw_input, "", "", false)
             .unwrap();
         assert!(normal
             .suggestions
@@ -516,14 +529,27 @@ mod tests {
             .iter()
             .any(|candidate| candidate.text == "漢字"));
         assert_ne!(normal.suggestions[0].text, "kanji");
+        let final_n = engine
+            .convert("かくにn".into(), "kakunin", "", "", false)
+            .unwrap();
+        assert_eq!(final_n.hiragana, "かくにん");
+        assert!(final_n
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.text == "確認"));
+        assert!(final_n
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.text == "かくにん"));
         let english = engine
-            .convert("うぃんどws".into(), "windows", "", false)
+            .convert("うぃんどws".into(), "windows", "", "", false)
             .unwrap();
         assert_eq!(english.suggestions[0].text, "windows");
         let mixed = engine
             .convert(
                 "うぃんどwsをつかいます".into(),
                 "windowswotsukaimasu",
+                "",
                 "",
                 false,
             )
@@ -551,6 +577,20 @@ mod tests {
         let result = engine.append("kodekkusu").unwrap();
         assert_eq!(result.suggestions[0].text, "検証専用語");
         engine.clear();
+        // A word registered for only the start of the reading must not turn the first
+        // candidate into a partial conversion of the sentence.
+        let result = engine.append("kodekkusuwotsukau").unwrap();
+        assert_eq!(
+            result.suggestions[0].corresponding_count,
+            result.hiragana.chars().count() as i32,
+            "{:?}",
+            result.suggestions[0]
+        );
+        assert!(result
+            .suggestions
+            .iter()
+            .any(|candidate| candidate.text.starts_with("検証専用語")));
+        engine.clear();
         let result = engine.append("kode").unwrap();
         assert!(result
             .suggestions
@@ -561,7 +601,7 @@ mod tests {
             .iter()
             .any(|candidate| !candidate.is_prediction));
         assert!(!result.suggestions[0].is_prediction);
-        let predictions = engine.convert("こで".into(), "kode", "", true).unwrap();
+        let predictions = engine.convert("こで".into(), "kode", "", "", true).unwrap();
         assert!(predictions
             .suggestions
             .iter()
@@ -642,14 +682,16 @@ mod tests {
         for (context, linked) in [("無関係", false), ("検証学習語", true)] {
             engine.reset_learning();
             engine.clear();
-            engine.convert("かんじ".into(), "", "", false).unwrap();
+            engine.convert("かんじ".into(), "", "", "", false).unwrap();
             engine.commit("かんじ", "検証学習語").unwrap();
             engine.clear();
-            engine.convert("てすと".into(), "", context, false).unwrap();
+            engine
+                .convert("てすと".into(), "", context, "", false)
+                .unwrap();
             engine.commit("てすと", "試験語").unwrap();
             engine.clear();
             let result = engine
-                .convert("かんじてすと".into(), "", "", false)
+                .convert("かんじてすと".into(), "", "", "", false)
                 .unwrap();
             assert_eq!(result.suggestions[0].text, "検証学習語試験語");
             assert_eq!(result.suggestions[0].clauses.len() == 1, linked);
@@ -672,7 +714,9 @@ mod tests {
         config.conversion.max_candidates = 2;
         config.write();
         engine.reload().unwrap();
-        let today = engine.convert("きょう".into(), "kyou", "", false).unwrap();
+        let today = engine
+            .convert("きょう".into(), "kyou", "", "", false)
+            .unwrap();
         assert_eq!(today.suggestions.len(), 2);
         assert_eq!(today.suggestions[0].text, "今日");
         assert!(dates
@@ -691,7 +735,7 @@ mod tests {
         config.magic_conversion.timeout_ms = 100;
         config.write();
         engine.reload().unwrap();
-        engine.set_context("前の行\n検証文脈").unwrap();
+        engine.set_context("前の行\n検証文脈", "").unwrap();
         assert!(engine
             .append("かんじ")
             .unwrap()
@@ -745,6 +789,22 @@ mod tests {
                 "{status}"
             );
             eprintln!("Zenzai real inference: {status}");
+            // A long reading with the full context window must stay within Zenzai's
+            // 512-token batch instead of overrunning it.
+            let context = "日本語入力の動作を確認しています。".repeat(8);
+            for count in [14, 16, 20] {
+                let reading = "きょうはいいてんきですね".repeat(count);
+                let result = engine.convert(reading, "", &context, "", false).unwrap();
+                assert!(!result.suggestions.is_empty());
+            }
+            // The last inference must not leave a reused candidate unchecked: it showed
+            // "子供と公園で遊" until the model had to confirm where the sentence ends.
+            let result = engine
+                .convert("こどもとこうえんであそぶ".into(), "", "", "", false)
+                .unwrap();
+            // Models differ on 子供/子ども, so only the end is checked.
+            let top = &result.suggestions[0].text;
+            assert!(top.ends_with("公園で遊ぶ"), "{top}");
             engine.clear();
         }
     }

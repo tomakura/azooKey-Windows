@@ -26,6 +26,7 @@ pub struct IPCService {
     runtime: Arc<tokio::runtime::Runtime>,
     prediction: Arc<Mutex<PredictionState>>,
     context: Arc<Mutex<String>>,
+    right_context: Arc<Mutex<String>>,
     raw_input: Arc<Mutex<String>>,
 }
 
@@ -168,6 +169,7 @@ impl IPCService {
             runtime: Arc::new(runtime),
             prediction: Arc::default(),
             context: Arc::default(),
+            right_context: Arc::default(),
             raw_input: Arc::default(),
         })
     }
@@ -332,12 +334,24 @@ impl IPCService {
         Ok(candidates)
     }
 
-    pub fn set_context(&mut self, context: String) -> anyhow::Result<()> {
+    pub fn set_context(&mut self, context: String, right_context: String) -> anyhow::Result<()> {
         *self
             .context
             .lock()
             .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))? = context;
+        *self
+            .right_context
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))? = right_context;
         Ok(())
+    }
+
+    fn right_context(&self) -> Result<String> {
+        Ok(self
+            .right_context
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))?
+            .clone())
     }
 
     fn live_candidates(&mut self, candidates: Candidates) -> Result<Candidates> {
@@ -371,6 +385,7 @@ impl IPCService {
         &mut self,
         reading: String,
         before: &str,
+        after: &str,
         prediction: bool,
     ) -> Result<Candidates> {
         self.set_candidates(&Candidates::default())?;
@@ -380,11 +395,14 @@ impl IPCService {
             .map_err(|_| anyhow::anyhow!("Context mutex poisoned"))?
             .clone()
             + before;
+        // The clauses after this one come before the text after the composition.
+        let right_context = after.to_string() + &self.right_context()?;
         let count = reading.chars().count() as i32;
         let request = shared::proto::ConvertTextRequest {
             reading,
             raw_input: String::new(),
             context,
+            right_context,
             prediction_only: prediction,
         };
         let mut response = self
@@ -434,6 +452,7 @@ impl IPCService {
             reading,
             raw_input,
             context,
+            right_context: self.right_context()?,
             prediction_only: prediction,
         };
         let response = self
@@ -481,6 +500,7 @@ impl IPCService {
             .lock()
             .map_err(|_| anyhow::anyhow!("Input mutex poisoned"))?
             .clone();
+        let right_context = self.right_context()?;
         let task = self.runtime.spawn(async move {
             time::sleep(Duration::from_millis(120)).await;
             let result = async {
@@ -489,6 +509,7 @@ impl IPCService {
                         reading,
                         raw_input,
                         context,
+                        right_context,
                         prediction_only: true,
                     })
                     .await?;

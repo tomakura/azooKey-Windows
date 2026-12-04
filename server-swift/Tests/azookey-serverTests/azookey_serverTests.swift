@@ -26,6 +26,58 @@ import KanaKanjiConverterModule
     }
 }
 
+@Test func explicitConversionCompletesFinalN() {
+    for (raw, expected) in [
+        ("kakunin", "かくにん"),
+        ("nihon", "にほん"),
+        ("kakuninn", "かくにん"),
+        ("python", "python"),
+        ("kyouhagoogledekensaku", "きょうはgoogleでけんさく"),
+    ] {
+        var text = ComposingText()
+        MixedInput.update(&text, raw: raw, style: .roman2kana)
+        MixedInput.finish(&text)
+        MixedInput.finish(&text)
+        #expect(text.convertTarget == expected, "\(raw): \(text.convertTarget)")
+        #expect(MixedInput.raw(text) == raw)
+    }
+}
+
+/// The client shrinks its own copy of the reading by surface count, so finishing must not
+/// change the length even when a custom table maps the separator to more characters.
+@Test func finishKeepsTheReadingLength() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tsv")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try "n\tn\nka\tか\nn{composition-separator}\tんあ\n".write(to: url, atomically: true, encoding: .utf8)
+    InputStyleManager.registerInputStyle(table: try InputStyleManager.loadTable(from: url), for: "finish-test")
+    let style = InputStyle.mapped(id: .tableName("finish-test"))
+    var text = ComposingText()
+    text.insertAtCursorPosition("kan", inputStyle: style)
+    var unguarded = text
+    unguarded.insertAtCursorPosition([.init(piece: .compositionSeparator, inputStyle: style)])
+    #expect(unguarded.convertTarget == "かんあ")
+    MixedInput.finish(&text)
+    #expect(text.convertTarget == "かn")
+}
+
+/// Long readings leave less room for context and skip Zenzai before overrunning its batch.
+@Test func zenzaiContextFitsTheTokenBatch() {
+    func lengths(_ reading: Int, right: Int = 0) -> [Int]? {
+        zenzaiContextLengths(reading: String(repeating: "あ", count: reading),
+            rightContext: String(repeating: "い", count: right)).map { [$0.left, $0.right] }
+    }
+    #expect(lengths(0) == [128, 0])
+    #expect(lengths(128) == [128, 0])
+    #expect(lengths(150) == [84, 0])
+    #expect(lengths(192) == [0, 0])
+    #expect(lengths(193) == nil)
+    // Right context takes up to 40 characters before left context gets the rest.
+    #expect(lengths(0, right: 10) == [128, 10])
+    #expect(lengths(0, right: 100) == [128, 40])
+    #expect(lengths(150, right: 100) == [44, 40])
+    #expect(lengths(180, right: 100) == [0, 24])
+}
+
 @Test func mixedEnglishReading() {
     for (raw, expected) in [
         ("windows", "windows"),
@@ -35,6 +87,9 @@ import KanaKanjiConverterModule
         ("pythonnobug", "pythonのbug"),
         ("kyouhagithub", "きょうはgithub"),
         ("soshitegithub", "そしてgithub"),
+        // Absent from SCOWL, so "phone" alone used to leave "い" before it.
+        ("iphonewokaikaeta", "iphoneをかいかえた"),
+        ("ipadnoapuri", "ipadのあぷり"),
         // A final single "n" waits for the next stroke, as in plain romaji input.
         ("opushon", "おぷしょn"),
         ("opusyon", "おぷしょn"),

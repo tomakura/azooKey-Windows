@@ -71,16 +71,32 @@ func emojiDictionaryURL() -> URL {
     return directory.appendingPathComponent("emoji_all_E15.1.txt", isDirectory: false)
 }
 
-func zenzaiMode(context: String) -> ConvertRequestOptions.ZenzaiMode {
+/// Zenzai writes the prompt and the candidate into one 512-token batch without a bounds check,
+/// at about one token per character. The reading counts twice (input and candidate); 128 tokens
+/// stay reserved for tags, the 25-character profile, and user dictionary notes. Right context, the
+/// text the reading continues into, gets up to the converter's default 40 characters first; left
+/// context gets what remains, and a reading that cannot fit skips Zenzai instead of overrunning the batch.
+func zenzaiContextLengths(reading: String, rightContext: String) -> (left: Int, right: Int)? {
+    let remaining = 512 - 128 - 2 * reading.count
+    guard remaining >= 0 else { return nil }
+    let right = min(40, rightContext.count, remaining)
+    return (min(128, remaining - right), right)
+}
+
+func zenzaiMode(context: String, rightContext: String, reading: String) -> ConvertRequestOptions.ZenzaiMode {
+    let modelPath = (config["model_path"] as? String) ?? ""
+    // Only the bundled zenz-v3.2 was trained with right context; an older model given by path
+    // would read its tag as noise.
+    let rightContext = modelPath.isEmpty ? rightContext : ""
     guard (config["runtimeUseZenzai"] as? Bool) ?? true,
-          (config["enable"] as? Bool) ?? false else {
+          (config["enable"] as? Bool) ?? false,
+          let contextLengths = zenzaiContextLengths(reading: reading, rightContext: rightContext) else {
         return .off
     }
 
     let profile = (config["profile"] as? String) ?? ""
     let personal = (config["personalizationText"] as? String) ?? ""
     let combinedProfile = [profile, personal].filter { !$0.isEmpty }.joined(separator: "\n")
-    let modelPath = (config["model_path"] as? String) ?? ""
     return .on(
         weight: modelPath.isEmpty ? execURL.appendingPathComponent("zenz.gguf") : URL(filePath: modelPath),
         inferenceLimit: (config["inferenceLimit"] as? Int) ?? 1,
@@ -90,13 +106,17 @@ func zenzaiMode(context: String) -> ConvertRequestOptions.ZenzaiMode {
             .init(
                 profile: combinedProfile.isEmpty ? nil : combinedProfile,
                 leftSideContext: context.isEmpty ? nil : context,
+                rightSideContext: rightContext.isEmpty ? nil : rightContext,
+                // The converter's default is 40; the client sends up to 128 UTF-16 units.
+                maxLeftSideContextLength: contextLengths.left,
+                maxRightSideContextLength: contextLengths.right,
                 enableAlignmentSeparator: true
             )
         )
     )
 }
 
-func getOptions(context: String = "", predictionOnly: Bool = false) -> ConvertRequestOptions {
+func getOptions(context: String = "", rightContext: String = "", reading: String = "", predictionOnly: Bool = false) -> ConvertRequestOptions {
     let emojiURL = emojiURL
     return ConvertRequestOptions(
         N_best: max(1, min(32, (config["max_candidates"] as? Int) ?? 16)),
@@ -111,7 +131,7 @@ func getOptions(context: String = "", predictionOnly: Bool = false) -> ConvertRe
         textReplacer: .init(emojiDataProvider: { emojiURL }),
         specialCandidateProviders: ((config["dynamic_candidates"] as? Bool) ?? true)
             ? KanaKanjiConverter.defaultSpecialCandidateProviders : [],
-        zenzaiMode: predictionOnly && !((config["live_conversion"] as? Bool) ?? false) ? .off : zenzaiMode(context: context),
+        zenzaiMode: predictionOnly && !((config["live_conversion"] as? Bool) ?? false) ? .off : zenzaiMode(context: context, rightContext: rightContext, reading: reading),
         preloadDictionary: true,
         experimentalZenzaiPredictiveInput: (!predictionOnly || ((config["live_conversion"] as? Bool) ?? false)) && ((config["zenzai_prediction"] as? Bool) ?? false)
             && ((config["prediction"] as? Bool) ?? true),
@@ -239,9 +259,9 @@ public func initialize(
     let path = String(cString: path)
     execURL = URL(filePath: path)
     config["runtimeUseZenzai"] = use_zenzai
-    if case .failure(let error) = MixedInput.dictionary {
-        return _strdup("Failed to load English dictionary: \(error)")!
-    }
+    // Build the English word index while the kana-kanji dictionary and model load.
+    // The static initializer runs once; the check below waits for it if it is still running.
+    DispatchQueue.global(qos: .userInitiated).async { _ = MixedInput.dictionary }
 
     let error = load_config()
     if error.pointee != 0 { return error }
@@ -255,9 +275,23 @@ public func initialize(
     converter?.setKeyboardLanguage(.ja_JP)
     converter?.importDynamicUserDictionary(userEntries)
 
-    composingText.insertAtCursorPosition("a", inputStyle: .roman2kana)
-    _ = converter?.requestCandidates(composingText, options: getOptions())
-    composingText = ComposingText()
+    // Warm the paths of the user's first prediction and Space with a sentence and context.
+    // A one-character warm-up left about 50 ms of one-time setup to the first conversion.
+    var warmup = ComposingText()
+    warmup.insertAtCursorPosition("kyouhaiitenkidesune", inputStyle: .roman2kana)
+    for predictionOnly in [true, false] {
+        var options = getOptions(context: "日本語入力を準備しています。", reading: warmup.convertTarget,
+            predictionOnly: predictionOnly)
+        if !predictionOnly {
+            options.requireJapanesePrediction = .disabled
+            options.experimentalZenzaiPredictiveInput = false
+        }
+        _ = converter?.requestCandidates(warmup, options: options)
+        converter?.stopComposition()
+    }
+    if case .failure(let error) = MixedInput.dictionary {
+        return _strdup("Failed to load English dictionary: \(error)")!
+    }
     return _strdup("")!
 }
 
@@ -358,7 +392,7 @@ public func commit_candidate(reading: UnsafePointer<CChar>, text: UnsafePointer<
 }
 
 /// Whether the text before the current input ends with the previously committed text.
-/// The context holds at most 64 UTF-16 units, so a longer commit is matched by its tail.
+/// The context holds at most 128 UTF-16 units, so a longer commit is matched by its tail.
 func continuesCommittedText(_ context: String, _ committed: String) -> Bool {
     !committed.isEmpty && context.hasSuffix(committed.suffix(16))
 }
@@ -417,13 +451,19 @@ public func get_snapshot_candidates(input: UnsafePointer<CChar>, rawInput: Unsaf
         converterLastDataCleared = true
     }
     MixedInput.update(&composingText, raw: next, style: raw.isEmpty ? .direct : inputStyle)
+    // Finish only for this request; later edits continue from the typed strokes.
+    let typed = composingText
+    defer { composingText = typed }
+    if !predictionOnly { MixedInput.finish(&composingText) }
     return collect_candidates(lengthPtr: lengthPtr, predictionOnly: predictionOnly, normalOnly: !predictionOnly)
 }
 
 func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: Bool, normalOnly: Bool = false) -> UnsafeMutablePointer<UnsafeMutablePointer<FFICandidate>?> {
     let hiragana = composingText.convertTarget
     let contextString = (config["context"] as? String) ?? ""
-    var options = getOptions(context: contextString, predictionOnly: predictionOnly)
+    let rightContext = (config["right_context"] as? String) ?? ""
+    var options = getOptions(context: contextString, rightContext: rightContext, reading: hiragana,
+        predictionOnly: predictionOnly)
     if normalOnly {
         options.requireJapanesePrediction = .disabled
         options.experimentalZenzaiPredictiveInput = false
@@ -444,8 +484,13 @@ func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: 
     // Keep predictions separate from conversions so live preview never completes untyped text.
     let limit = max(1, min(100, (config["max_candidates"] as? Int) ?? 16))
     let predictions = Array(converted.predictionResults.prefix(predictionOnly ? limit : max(0, limit - 1)))
+    // A word registered for only the start of the reading follows the best whole conversion,
+    // so registering a short word cannot turn every longer input into a partial conversion.
+    let exact = registered.filter { $0.data.first?.ruby == katakana }
+    let partial = registered.filter { $0.data.first?.ruby != katakana }
+    let normal = exact + converted.mainResults.prefix(1) + partial + converted.mainResults.dropFirst()
     let candidates = predictionOnly ? predictions.map { ($0, true) }
-        : (registered + converted.mainResults).prefix(limit - predictions.count).map { ($0, false) }
+        : normal.prefix(limit - predictions.count).map { ($0, false) }
             + predictions.map { ($0, true) }
     var result: [FFICandidate] = []
     var seen: Set<String> = []
@@ -501,8 +546,10 @@ public func shrink_text(
 
 @_silgen_name("SetContext")
 public func set_context(
-    context: UnsafePointer<CChar>
+    context: UnsafePointer<CChar>,
+    rightContext: UnsafePointer<CChar>
 ) {
     let contextString = String(cString: context)
     config["context"] = contextString
+    config["right_context"] = String(cString: rightContext)
 }

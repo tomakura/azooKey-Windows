@@ -1,0 +1,13 @@
+Zenzai model (zenz.gguf)
+========================
+
+zenz.gguf is zenz-v3.2-small, ggml-model-Q5_K_M.gguf from
+https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
+by Miwa-Keita, distributed unmodified under a new file name.
+
+License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+https://creativecommons.org/licenses/by-sa/4.0/
+
+The model's metadata names its base model as "Gpt2 Small Japanese Char" by
+Ku Nlp (https://huggingface.co/ku-nlp/gpt2-small-japanese-char, published by the
+Language Media Processing Lab at Kyoto University under CC BY-SA 4.0).
