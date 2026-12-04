@@ -10,9 +10,12 @@
 
 更新後は、作業を保存してWindowsからサインアウトし、再度サインインしてください。起動中のアプリやタスクバーには旧IMEが残ることがあり、設定画面からのエンジン再起動だけではIME本体を更新できません。
 
-# 最新の配布版: 0.1.0-alpha.12
+# 最新の配布版: 0.1.0-alpha.13
 
-[alpha.12のダウンロード](https://github.com/tomakura/azooKey-Windows/releases/tag/v0.1.0-alpha.12)
+[alpha.13のダウンロード](https://github.com/tomakura/azooKey-Windows/releases/tag/v0.1.0-alpha.13)
+
+- 候補 UI（`ui.exe`）の WebView2 データ保存先を `%LOCALAPPDATA%\Azookey\WebView2` に明示指定し、`C:\Program Files\Azookey` 配下での起動失敗を修正しました。
+- CUDA バックエンド用の CUDA 12.4 ランタイム DLL（`cublas64_12.dll` / `cublasLt64_12.dll` / `cudart64_12.dll`）を配布パッケージへ同梱し、CUDA 12 Toolkit 未導入環境でも動作するようにしました。
 
 - 候補ウィンドウの「ツリー表示」モードを追加しました。「外観」設定からリスト表示と切り替えられ、文節ごとの確率・分岐候補・Zenzai（AI）補正箇所をリアルタイムに可視化できます（背景スタイル 3 種・裏変換オン／オフ対応）。
 - 同梱する Zenzai モデルを `zenz-v3.2-small` へ更新し、カーソル左側の文脈を最大 128 文字、右側の文脈を最大 40 文字まで活用して同音異義語の変換精度を高めました。
