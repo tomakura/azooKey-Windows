@@ -1,0 +1,230 @@
+diff --git a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift
+index 202aed9..c7d865f 100644
+--- a/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift
++++ b/Sources/KanaKanjiConverterModule/ConversionAlgorithms/Zenzai/zenzai.swift
+@@ -76,6 +76,16 @@ extension Kana2Kanji {
+         }
+     }
+ 
++    /// ツリー表示のために、Zenzaiが補正する前の統計モデルの判断を記録する
++    final class ZenzaiTreeTraceRecorder {
++        /// Zenzaiが実際に使われたか
++        var used = false
++        /// 制約なしの統計モデルによる最初のドラフト候補
++        var draftCandidates: [Candidate] = []
++        /// Zenzaiが修正を求めた文頭からの制約
++        var fixPrefixes: [String] = []
++    }
++
+     /// zenzaiシステムによる完全変換。
+     func all_zenzai(
+         _ inputData: ComposingText,
+@@ -85,7 +95,8 @@ extension Kana2Kanji {
+         requestRichCandidates: Bool,
+         personalizationMode: (mode: ConvertRequestOptions.ZenzaiMode.PersonalizationMode, base: EfficientNGram, personal: EfficientNGram)?,
+         versionDependentConfig: ConvertRequestOptions.ZenzaiVersionDependentMode,
+-        dicdataStoreState: DicdataStoreState
++        dicdataStoreState: DicdataStoreState,
++        treeTraceRecorder: ZenzaiTreeTraceRecorder? = nil
+     ) -> (result: LatticeNode, lattice: Lattice, cache: ZenzaiCache) {
+         let latticeInputData = Self.zenzaiLatticeInputData(for: inputData)
+         let zenzInputCursorPosition = Self.zenzaiInputCursorPosition(for: inputData)
+@@ -93,6 +104,15 @@ extension Kana2Kanji {
+         debug("initial constraint", constraint)
+         let eosNode = LatticeNode.EOSNode
+         var lattice: Lattice = Lattice()
++        treeTraceRecorder?.used = true
++        if let treeTraceRecorder, !constraint.isEmpty {
++            // 前回の採用結果が制約になる逐次入力でも、補正前の統計モデルの判断を比較できるようにする。
++            // 構築したラティスは以降の制約付き探索でそのまま再利用される
++            let preprocessedLattice = zenzaiCache?.getPreprocessedLattice(for: latticeInputData, kanaKanji: self, dicdataStoreState: dicdataStoreState)
++            let draft = self.kana2lattice_all(latticeInputData, N_best: 2, needTypoCorrection: false, preprocessedLattice: preprocessedLattice, dicdataStoreState: dicdataStoreState)
++            lattice = draft.lattice
++            treeTraceRecorder.draftCandidates = draft.result.getCandidateData().map(self.processClauseCandidate)
++        }
+         var constructedCandidates: [(RegisteredNode, Candidate)] = []
+         var insertedCandidates: [(RegisteredNode, Candidate)] = []
+         defer {
+@@ -128,6 +148,9 @@ extension Kana2Kanji {
+             }
+             let candidates = draftResult.result.getCandidateData().map(self.processClauseCandidate)
+             constructedCandidates.append(contentsOf: zip(draftResult.result.prevs, candidates))
++            if let treeTraceRecorder, treeTraceRecorder.draftCandidates.isEmpty, constraint.isEmpty {
++                treeTraceRecorder.draftCandidates = candidates
++            }
+             var best: (Int, Candidate)?
+             for (i, cand) in candidates.enumerated() {
+                 if let (_, c) = best, cand.value > c.value {
+@@ -168,12 +191,16 @@ extension Kana2Kanji {
+                     versionDependentConfig: versionDependentConfig
+                 )
+                 inferenceLimit -= 1
++                let previousConstraint = constraint.constraint
+                 let nextAction = self.review(
+                     candidateIndex: index,
+                     candidates: candidates,
+                     reviewResult: reviewResult,
+                     constraint: &constraint
+                 )
++                if let treeTraceRecorder, constraint.constraint != previousConstraint, !constraint.constraint.isEmpty {
++                    treeTraceRecorder.fixPrefixes.append(String(decoding: constraint.constraint, as: UTF8.self))
++                }
+                 switch nextAction {
+                 case .return(let constraint, let alternativeConstraints, let satisfied):
+                     if requestRichCandidates {
+diff --git a/Sources/KanaKanjiConverterModule/ConverterAPI/ConversionResult.swift b/Sources/KanaKanjiConverterModule/ConverterAPI/ConversionResult.swift
+index 66043e3..c157fc9 100644
+--- a/Sources/KanaKanjiConverterModule/ConverterAPI/ConversionResult.swift
++++ b/Sources/KanaKanjiConverterModule/ConverterAPI/ConversionResult.swift
+@@ -7,4 +7,43 @@ public struct ConversionResult: Sendable {
+     public var englishPredictionResults: [Candidate] = []
+     /// 変換候補のうち最初の文節を変換したもの
+     public var firstClauseResults: [Candidate]
++    /// 文節ごとの分岐を表示するための変換の内部情報。`ConvertRequestOptions.includeConversionTree`が有効な場合のみ収集する
++    public var conversionTreeSnapshot: ConversionTreeSnapshot? = nil
++}
++
++/// 変換候補をツリー表示（文節ごとの横並びと分岐候補）にするための、変換時点の内部情報
++public struct ConversionTreeSnapshot: Sendable {
++    /// `best.data`の`start..<end`の単語を置き換えられる辞書ノード
++    public struct Node: Sendable, Equatable {
++        public init(start: Int, end: Int, word: String, value: PValue) {
++            self.start = start
++            self.end = end
++            self.word = word
++            self.value = value
++        }
++
++        public var start: Int
++        public var end: Int
++        public var word: String
++        public var value: PValue
++    }
++
++    public init(best: Candidate, paths: [Candidate], draftPaths: [Candidate] = [], zenzaiFixPrefixes: [String] = [], nodes: [Node] = []) {
++        self.best = best
++        self.paths = paths
++        self.draftPaths = draftPaths
++        self.zenzaiFixPrefixes = zenzaiFixPrefixes
++        self.nodes = nodes
++    }
++
++    /// 変換器が最良とした文全体の候補。Zenzaiを使った場合はZenzaiが採用した候補
++    public var best: Candidate
++    /// 文全体のN-best候補。Zenzaiが加えた候補も含み、`value`は統計モデルのスコアのまま
++    public var paths: [Candidate]
++    /// Zenzaiが補正する前の、制約なしの統計モデルによる候補。Zenzaiを使わない場合は空
++    public var draftPaths: [Candidate]
++    /// Zenzaiが修正を求めた文頭からの制約
++    public var zenzaiFixPrefixes: [String]
++    /// `best`の単語と同じ区間に並んだ他の辞書ノード
++    public var nodes: [Node]
+ }
+diff --git a/Sources/KanaKanjiConverterModule/ConverterAPI/ConvertRequestOptions.swift b/Sources/KanaKanjiConverterModule/ConverterAPI/ConvertRequestOptions.swift
+index c71f562..9773a50 100644
+--- a/Sources/KanaKanjiConverterModule/ConverterAPI/ConvertRequestOptions.swift
++++ b/Sources/KanaKanjiConverterModule/ConverterAPI/ConvertRequestOptions.swift
+@@ -105,6 +105,8 @@ public struct ConvertRequestOptions: Sendable {
+     public var typoCorrectionMode: TypoCorrectionMode
+     // メタデータ
+     public var metadata: Metadata?
++    /// 変換結果に`ConversionTreeSnapshot`を含めるかどうか。無効の場合は収集処理を一切行わない
++    public var includeConversionTree: Bool = false
+ 
+     // MARK: プライベートAPI
+     package var requestQuery: RequestQuery = .default
+diff --git a/Sources/KanaKanjiConverterModule/ConverterAPI/KanaKanjiConverter.swift b/Sources/KanaKanjiConverterModule/ConverterAPI/KanaKanjiConverter.swift
+index deda8a1..164ecf3 100644
+--- a/Sources/KanaKanjiConverterModule/ConverterAPI/KanaKanjiConverter.swift
++++ b/Sources/KanaKanjiConverterModule/ConverterAPI/KanaKanjiConverter.swift
+@@ -1019,7 +1019,7 @@ public final class KanaKanjiConverter {
+     ///   - N_best: 計算途中で保存する候補数。実際に得られる候補数とは異なる。
+     /// - Returns:
+     ///   結果のラティスノードと、計算済みノードの全体
+-    private func convertToLattice(_ inputData: ComposingText, N_best: Int, zenzaiMode: ConvertRequestOptions.ZenzaiMode, needTypoCorrection: Bool) -> (result: LatticeNode, lattice: Lattice)? {
++    private func convertToLattice(_ inputData: ComposingText, N_best: Int, zenzaiMode: ConvertRequestOptions.ZenzaiMode, needTypoCorrection: Bool, zenzaiTreeTraceRecorder: Kana2Kanji.ZenzaiTreeTraceRecorder? = nil) -> (result: LatticeNode, lattice: Lattice)? {
+         if inputData.convertTarget.isEmpty {
+             return nil
+         }
+@@ -1034,7 +1034,8 @@ public final class KanaKanjiConverter {
+                 requestRichCandidates: zenzaiMode.requestRichCandidates,
+                 personalizationMode: self.getZenzaiPersonalization(mode: zenzaiMode.personalizationMode),
+                 versionDependentConfig: zenzaiMode.versionDependentMode,
+-                dicdataStoreState: self.dicdataStoreState
++                dicdataStoreState: self.dicdataStoreState,
++                treeTraceRecorder: zenzaiTreeTraceRecorder
+             )
+             self.updateCurrentSessionState {
+                 $0.previousInputData = inputData
+@@ -1132,11 +1133,69 @@ public final class KanaKanjiConverter {
+         self.dicdataStoreState.updateIfRequired(options: options)
+         let needTypoCorrection = self.isClassicTypoCorrectionEnabled(options)
+ 
+-        guard let result = self.convertToLattice(inputData, N_best: options.N_best, zenzaiMode: options.zenzaiMode, needTypoCorrection: needTypoCorrection) else {
++        // ツリー表示を求められていない場合は記録用のオブジェクトも作らない
++        let treeTraceRecorder = options.includeConversionTree && options.zenzaiMode.enabled ? Kana2Kanji.ZenzaiTreeTraceRecorder() : nil
++        guard let result = self.convertToLattice(inputData, N_best: options.N_best, zenzaiMode: options.zenzaiMode, needTypoCorrection: needTypoCorrection, zenzaiTreeTraceRecorder: treeTraceRecorder) else {
+             return ConversionResult(mainResults: [], predictionResults: [], englishPredictionResults: [], firstClauseResults: [])
+         }
+ 
+-        return self.processResult(inputData: inputData, result: result, options: options)
++        var conversionResult = self.processResult(inputData: inputData, result: result, options: options)
++        if options.includeConversionTree {
++            conversionResult.conversionTreeSnapshot = self.makeConversionTreeSnapshot(result: result, zenzaiTrace: treeTraceRecorder)
++        }
++        return conversionResult
++    }
++
++    /// ツリー表示のために、最良経路・N-best・同じ区間の辞書ノード・Zenzaiの補正前の判断をまとめる
++    private func makeConversionTreeSnapshot(result: (result: LatticeNode, lattice: Lattice), zenzaiTrace: Kana2Kanji.ZenzaiTreeTraceRecorder?) -> ConversionTreeSnapshot? {
++        let registered = result.result.prevs
++        guard !registered.isEmpty else {
++            return nil
++        }
++        let paths = registered.map { self.converter.processClauseCandidate($0.getCandidateData()) }
++        // Zenzaiは採用した候補を先頭に置き、統計モデルだけの場合はスコアが最大の候補が最良になる
++        let bestIndex = zenzaiTrace?.used == true ? 0 : paths.indices.max { paths[$0].value < paths[$1].value }!
++        var chain: [RegisteredNode] = []
++        var cursor: RegisteredNode? = registered[bestIndex]
++        while let node = cursor {
++            if !node.data.word.isEmpty {
++                chain.append(node)
++            }
++            cursor = node.prev
++        }
++        chain.reverse()
++        var starts: [Lattice.LatticeIndex: Int] = [:]
++        var ends: [Lattice.LatticeIndex: Int] = [:]
++        for (index, node) in chain.enumerated() {
++            starts[node.range.startIndex] = index
++            ends[node.range.endIndex] = index + 1
++        }
++        var nodes: [ConversionTreeSnapshot.Node] = []
++        for nodeArray in result.lattice {
++            for node in nodeArray {
++                guard let start = starts[node.range.startIndex], let end = ends[node.range.endIndex], start < end else {
++                    continue
++                }
++                if end == start + 1 && node.data.word == chain[start].data.word {
++                    continue
++                }
++                nodes.append(.init(start: start, end: end, word: node.data.word, value: node.data.value()))
++            }
++        }
++        // 同じ区間では有力なノードだけを残す
++        var kept: [Int: Int] = [:]
++        nodes = nodes.sorted { $0.value > $1.value }.filter { node in
++            let key = node.start * 4096 + node.end
++            kept[key, default: 0] += 1
++            return kept[key]! <= 6
++        }
++        return ConversionTreeSnapshot(
++            best: paths[bestIndex],
++            paths: paths,
++            draftPaths: zenzaiTrace?.draftCandidates ?? [],
++            zenzaiFixPrefixes: zenzaiTrace?.fixPrefixes ?? [],
++            nodes: nodes
++        )
+     }
+ 
+     private func isClassicTypoCorrectionEnabled(_ options: ConvertRequestOptions) -> Bool {
