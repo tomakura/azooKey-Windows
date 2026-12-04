@@ -11,7 +11,7 @@ use windows::Win32::{
         WS_POPUP,
     },
 };
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
 
 use crate::UserEvent;
 
@@ -635,8 +635,10 @@ const CANDIDATE_HTML_TAIL: &str = r##"
             </body>
         </html>"##;
 
-pub fn create_candidate_webview<'a>() -> Result<WebViewBuilder<'a>> {
+pub fn create_candidate_webview<'a>(web_context: &'a mut WebContext) -> Result<WebViewBuilder<'a>> {
     let html = build_candidate_html();
-    let webview_builder = WebViewBuilder::new().with_transparent(true).with_html(html);
+    let webview_builder = WebViewBuilder::with_web_context(web_context)
+        .with_transparent(true)
+        .with_html(html);
     Ok(webview_builder)
 }

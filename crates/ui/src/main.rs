@@ -1,4 +1,5 @@
 use std::cmp::max;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -75,9 +76,20 @@ async fn main() -> anyhow::Result<()> {
     let event_loop_proxy = event_loop.create_proxy();
     let task_guard: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
 
+    // Program Files is not writable by standard users (including UIAccess), so keep WebView2
+    // user data under the user's LocalAppData instead of beside ui.exe.
+    let webview_dir = webview_data_directory();
+    std::fs::create_dir_all(&webview_dir).with_context(|| {
+        format!(
+            "Failed to create WebView2 data dir: {}",
+            webview_dir.display()
+        )
+    })?;
+    let mut web_context = wry::WebContext::new(Some(webview_dir));
+
     let proxy_clone = event_loop_proxy.clone();
     let candidate_window = candidate::create_candidate_window(&event_loop)?;
-    let candidate_webview_builder = candidate::create_candidate_webview()?;
+    let candidate_webview_builder = candidate::create_candidate_webview(&mut web_context)?;
     let candidate_webview = candidate_webview_builder
         .with_devtools(true)
         .with_ipc_handler(move |message| {
@@ -105,7 +117,8 @@ async fn main() -> anyhow::Result<()> {
         .build(&candidate_window)?;
 
     let indicator_window = indicator::create_indicator_window(&event_loop)?;
-    let indicator_webview = indicator::create_indicator_webview(&indicator_window)?;
+    let indicator_webview =
+        indicator::create_indicator_webview(&indicator_window, &mut web_context)?;
 
     // handle window actions
     let proxy_clone = event_loop_proxy.clone();
@@ -172,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
     let mut list_height = 0;
     let mut last_position: Option<(i32, i32, i32, i32)> = None;
     event_loop.run(move |event, _, control_flow| {
+        let _web_context = &web_context;
         *control_flow = ControlFlow::Wait;
 
         let indicator_hwnd = indicator_window.hwnd();
@@ -436,4 +450,54 @@ async fn main() -> anyhow::Result<()> {
             _ => (),
         }
     });
+}
+
+fn webview_data_directory_from(
+    local_app_data: Option<PathBuf>,
+    roaming_app_data: Option<PathBuf>,
+    temp_dir: PathBuf,
+) -> PathBuf {
+    local_app_data
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| roaming_app_data.filter(|path| !path.as_os_str().is_empty()))
+        .unwrap_or(temp_dir)
+        .join("Azookey")
+        .join("WebView2")
+}
+
+fn webview_data_directory() -> PathBuf {
+    webview_data_directory_from(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("APPDATA").map(PathBuf::from),
+        std::env::temp_dir(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webview_data_directory_prefers_local_app_data_with_writable_fallbacks() {
+        assert_eq!(
+            webview_data_directory_from(
+                Some(PathBuf::from(r"C:\Users\Test\AppData\Local")),
+                Some(PathBuf::from(r"C:\Users\Test\AppData\Roaming")),
+                PathBuf::from(r"C:\Temp"),
+            ),
+            PathBuf::from(r"C:\Users\Test\AppData\Local\Azookey\WebView2")
+        );
+        assert_eq!(
+            webview_data_directory_from(
+                Some(PathBuf::new()),
+                Some(PathBuf::from(r"C:\Users\Test\AppData\Roaming")),
+                PathBuf::from(r"C:\Temp"),
+            ),
+            PathBuf::from(r"C:\Users\Test\AppData\Roaming\Azookey\WebView2")
+        );
+        assert_eq!(
+            webview_data_directory_from(None, None, PathBuf::from(r"C:\Temp")),
+            PathBuf::from(r"C:\Temp\Azookey\WebView2")
+        );
+    }
 }
