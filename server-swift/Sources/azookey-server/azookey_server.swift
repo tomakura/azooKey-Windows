@@ -442,8 +442,11 @@ public func get_composed_text(lengthPtr: UnsafeMutablePointer<Int32>) -> UnsafeM
     collect_candidates(lengthPtr: lengthPtr, predictionOnly: false)
 }
 
+/// With `includeTree`, `treePtr` receives a caller-owned JSON tree of the first conversion, or
+/// stays null when there is none; it is never collected otherwise.
 @_silgen_name("GetSnapshotCandidates")
-public func get_snapshot_candidates(input: UnsafePointer<CChar>, rawInput: UnsafePointer<CChar>, predictionOnly: Bool, lengthPtr: UnsafeMutablePointer<Int32>) -> UnsafeMutablePointer<UnsafeMutablePointer<FFICandidate>?> {
+public func get_snapshot_candidates(input: UnsafePointer<CChar>, rawInput: UnsafePointer<CChar>, predictionOnly: Bool, includeTree: Bool, treePtr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>, lengthPtr: UnsafeMutablePointer<Int32>) -> UnsafeMutablePointer<UnsafeMutablePointer<FFICandidate>?> {
+    treePtr.pointee = nil
     let raw = String(cString: rawInput)
     let next = raw.isEmpty ? String(cString: input) : raw
     if !next.hasPrefix(MixedInput.raw(composingText)) {
@@ -455,10 +458,12 @@ public func get_snapshot_candidates(input: UnsafePointer<CChar>, rawInput: Unsaf
     let typed = composingText
     defer { composingText = typed }
     if !predictionOnly { MixedInput.finish(&composingText) }
-    return collect_candidates(lengthPtr: lengthPtr, predictionOnly: predictionOnly, normalOnly: !predictionOnly)
+    return collect_candidates(lengthPtr: lengthPtr, predictionOnly: predictionOnly, normalOnly: !predictionOnly,
+        treePtr: includeTree && !predictionOnly ? treePtr : nil)
 }
 
-func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: Bool, normalOnly: Bool = false) -> UnsafeMutablePointer<UnsafeMutablePointer<FFICandidate>?> {
+func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: Bool, normalOnly: Bool = false,
+    treePtr: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = nil) -> UnsafeMutablePointer<UnsafeMutablePointer<FFICandidate>?> {
     let hiragana = composingText.convertTarget
     let contextString = (config["context"] as? String) ?? ""
     let rightContext = (config["right_context"] as? String) ?? ""
@@ -468,6 +473,7 @@ func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: 
         options.requireJapanesePrediction = .disabled
         options.experimentalZenzaiPredictiveInput = false
     }
+    options.includeConversionTree = treePtr != nil
     guard let converter else {
         lengthPtr.pointee = 0
         return to_list_pointer([])
@@ -506,6 +512,14 @@ func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: 
 
         let clauses = candidateClauses(candidate, count: correspondingCount)
         result.append(FFICandidate(text: text, subtext: subtext, hiragana: hiragana, correspondingCount: Int32(correspondingCount), isPrediction: isPrediction ? 1 : 0, clauses: _strdup(clauses)))
+        if let treePtr, treePtr.pointee == nil, !isPrediction {
+            treePtr.pointee = _strdup(conversionTreeJSON(
+                top: candidate,
+                text: constructCandidateString(candidate: candidate, hiragana: composingText.convertTarget),
+                count: correspondingCount,
+                snapshot: converted.conversionTreeSnapshot
+            ))
+        }
         if result.count >= limit { break }
     }
 
@@ -516,13 +530,8 @@ func collect_candidates(lengthPtr: UnsafeMutablePointer<Int32>, predictionOnly: 
 
 func candidateClauses(_ candidate: Candidate, count: Int) -> String {
     let display = constructCandidateString(candidate: candidate, hiragana: composingText.convertTarget)
-    var remaining = candidate.data[...]
-    var clauses: [[String: Any]] = []
-    while !remaining.isEmpty {
-        let clause = Candidate.makePrefixClauseCandidate(data: remaining)
-        guard !clause.data.isEmpty else { break }
-        clauses.append(["text": clause.text, "corresponding_count": clause.data.reduce(0) { $0 + $1.ruby.count }])
-        remaining = remaining.dropFirst(clause.data.count)
+    var clauses: [[String: Any]] = clauseSpans(candidate.data).map {
+        ["text": $0.text, "corresponding_count": $0.rubyCount]
     }
     // Templates and non-dictionary candidates form a single indivisible clause.
     if clauses.compactMap({ $0["text"] as? String }).joined() != display

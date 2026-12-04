@@ -214,3 +214,94 @@ import KanaKanjiConverterModule
     #expect(!continuesCommittedText("", "今日は"))
     #expect(!continuesCommittedText("今日は", ""))
 }
+
+/// Shares stay within 0...100 for empty, single, tied, non-finite, and extreme scores.
+@Test func treeSoftmaxHandlesBoundaries() {
+    #expect(softmaxPercentages([]) == [])
+    #expect(softmaxPercentages([-42]) == [100])
+    #expect(softmaxPercentages([-3, -3]) == [50, 50])
+    #expect(softmaxPercentages([0, -.infinity, .nan]) == [100, 0, 0])
+    #expect(softmaxPercentages([-.infinity]) == [0])
+    #expect(softmaxPercentages([1e30, -1e30]) == [100, 0])
+    #expect(softmaxPercentages([0, -1]) == [73, 27])
+    // A higher temperature flattens the same scores.
+    #expect(softmaxPercentages([0, -1], temperature: 100) == [50, 50])
+    for scores in [[0.0, -0.5, -1, -2, -8], [-200, -201, -199.5]] {
+        let shares = softmaxPercentages(scores)
+        #expect(shares.allSatisfy { (0 ... 100).contains($0) })
+        #expect(abs(shares.reduce(0, +) - 100) <= scores.count)
+    }
+}
+
+private func word(_ word: String, _ ruby: String, _ cid: CIDData, _ value: PValue) -> DicdataElement {
+    DicdataElement(word: word, ruby: ruby, cid: cid.cid, mid: MIDData.一般.mid, value: value)
+}
+
+private func path(_ data: [DicdataElement], _ value: PValue) -> Candidate {
+    Candidate(text: data.map(\.word).joined(), value: value,
+        composingCount: .surfaceCount(data.reduce(0) { $0 + $1.ruby.count }), lastMid: MIDData.一般.mid, data: data)
+}
+
+private func treeClauses(_ tree: [String: Any]) -> [[String: Any]] {
+    tree["clauses"] as! [[String: Any]]
+}
+
+/// Each clause collects alternatives for the same reading from N-best paths and dictionary
+/// nodes, and Zenzai marks only the clause where it overrode the statistical draft.
+@Test func treeBranchesFollowClausesAndZenzaiCorrections() {
+    let today = word("今日", "キョウ", .一般名詞, -10)
+    let wa = word("は", "ハ", .係助詞ハ, -2)
+    let sunny = word("晴れ", "ハレ", .一般名詞, -8)
+    let swollen = word("腫れ", "ハレ", .一般名詞, -8)
+    let top = path([today, wa, sunny], -20)
+    #expect(clauseSpans(top.data).map(\.text) == ["今日は", "晴れ"])
+    #expect(clauseSpans(top.data).map(\.rubyCount) == [4, 2])
+    let snapshot = ConversionTreeSnapshot(
+        best: top,
+        paths: [top, path([word("京", "キョウ", .一般名詞, -12), wa, sunny], -22), path([today, wa, swollen], -21)],
+        draftPaths: [path([today, wa, swollen], -19)],
+        nodes: [.init(start: 0, end: 1, word: "教", value: -13), .init(start: 2, end: 3, word: "張れ", value: -30)]
+    )
+    let clauses = treeClauses(conversionTree(top: top, text: "今日は晴れ", count: 6, snapshot: snapshot))
+    #expect(clauses.map { $0["text"] as! String } == ["今日は", "晴れ"])
+    #expect(clauses.map { $0["corresponding_count"] as! Int } == [4, 2])
+    let first = clauses[0]
+    #expect(first["zenzai_corrected"] as! Bool == false)
+    let firstBranches = (first["branches"] as! [[String: Any]]).map { $0["text"] as! String }
+    #expect(firstBranches == ["京は", "教は"])
+    #expect(first["probability"] as! Int == 94)
+    #expect(first["high_confidence"] as! Bool)
+    // The draft preferred 腫れ, so 晴れ keeps its lower statistical share but is marked.
+    let second = clauses[1]
+    #expect(second["zenzai_corrected"] as! Bool)
+    #expect(second["high_confidence"] as! Bool == false)
+    #expect(second["probability"] as! Int == 27)
+    let secondBranches = second["branches"] as! [[String: Any]]
+    #expect(secondBranches.first?["text"] as? String == "腫れ")
+    #expect(secondBranches.first?["probability"] as? Int == 73)
+    #expect(secondBranches.contains { $0["text"] as? String == "張れ" })
+}
+
+/// Candidates without matching clause data, such as templates or registered words shown in
+/// place of the converter's best path, become one node; without Zenzai nothing is corrected.
+@Test func treeFallsBackToOneNodeAndIgnoresZenzaiWhenOff() {
+    let top = path([word("今日", "キョウ", .一般名詞, -10)], -10)
+    let single = treeClauses(conversionTree(top: top, text: "2026年12月4日", count: 3, snapshot: nil))
+    #expect(single.count == 1)
+    #expect(single[0]["text"] as? String == "2026年12月4日")
+    #expect(single[0]["probability"] as? Int == -1)
+    #expect((single[0]["branches"] as? [Any])?.isEmpty == true)
+    let registered = path([DicdataElement(word: "検証専用語", ruby: "キョウ", cid: CIDData.固有名詞.cid,
+        mid: MIDData.一般.mid, value: -5, metadata: .isFromUserDictionary)], -5)
+    let snapshot = ConversionTreeSnapshot(best: top, paths: [top], nodes: [.init(start: 0, end: 1, word: "京", value: -11)])
+    let clauses = treeClauses(conversionTree(top: registered, text: "検証専用語", count: 3, snapshot: snapshot))
+    #expect(clauses.count == 1)
+    #expect(clauses[0]["zenzai_corrected"] as? Bool == false)
+    // The converter's path for the same reading remains as an alternative; nodes of another path do not.
+    #expect((clauses[0]["branches"] as! [[String: Any]]).map { $0["text"] as! String } == ["今日"])
+    #expect(clauses[0]["probability"] as? Int == 50)
+    // The Zenzai fix prefix marks the clause containing its last character when no draft exists.
+    let fixed = ConversionTreeSnapshot(best: top, paths: [top], zenzaiFixPrefixes: ["今"])
+    #expect(treeClauses(conversionTree(top: top, text: "今日", count: 3, snapshot: fixed))[0]["zenzai_corrected"] as? Bool == true)
+    #expect(draftText([word("今日", "キョウ", .一般名詞, -1), word("は", "ハ", .係助詞ハ, -1)], start: 1, end: 4) == nil)
+}

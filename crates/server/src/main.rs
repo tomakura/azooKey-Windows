@@ -110,15 +110,7 @@ impl AzookeyService for MyAzookeyService {
     ) -> Result<Response<AppendTextResponse>, Status> {
         let request = request.into_inner();
         let composing_text = tokio::task::spawn_blocking(move || {
-            with_engine(|engine| {
-                engine.convert(
-                    request.reading,
-                    &request.raw_input,
-                    &request.context,
-                    &request.right_context,
-                    request.prediction_only,
-                )
-            })
+            with_engine(|engine| engine.convert_request(&request))
         })
         .await
         .map_err(|error| Status::internal(error.to_string()))??;
