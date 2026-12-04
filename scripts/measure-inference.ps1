@@ -29,17 +29,22 @@ if ($SwiftDll) {
         Sort-Object { [version]$_.Name } | Select-Object -Last 1
     Copy-Item -Path (Join-Path $runtime.FullName 'usr/bin/*.dll') -Destination $engine -Force
 }
+# Re-point links on every run, so a rerun with the same label and another package does not keep
+# the previous package's model or dictionaries. Only the link is deleted, never its target.
+function Set-EngineLink([string]$Path, [string]$Target, [string]$Type) {
+    if (Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue) {
+        if ($Type -eq 'Junction') { [System.IO.Directory]::Delete($Path) } else { [System.IO.File]::Delete($Path) }
+    }
+    New-Item -ItemType $Type -Path $Path -Target $Target | Out-Null
+}
 foreach ($directory in (Get-ChildItem -LiteralPath $installed -Directory | Where-Object { $_.Name -in @('Dictionary','EmojiDictionary') })) {
-    $link = Join-Path $engine $directory.Name
-    if (!(Test-Path -LiteralPath $link)) { New-Item -ItemType Junction -Path $link -Target $directory.FullName | Out-Null }
+    Set-EngineLink (Join-Path $engine $directory.Name) $directory.FullName 'Junction'
 }
 $resourceRoot = if ($SwiftDll) { Split-Path $SwiftDll -Parent } else { $installed }
 foreach ($directory in (Get-ChildItem -LiteralPath $resourceRoot -Directory -Filter '*.resources')) {
-    $link = Join-Path $engine $directory.Name
-    if (!(Test-Path -LiteralPath $link)) { New-Item -ItemType Junction -Path $link -Target $directory.FullName | Out-Null }
+    Set-EngineLink (Join-Path $engine $directory.Name) $directory.FullName 'Junction'
 }
-$model = Join-Path $engine 'zenz.gguf'
-if (!(Test-Path -LiteralPath $model)) { New-Item -ItemType HardLink -Path $model -Target (Join-Path $installed 'zenz.gguf') | Out-Null }
+Set-EngineLink (Join-Path $engine 'zenz.gguf') (Join-Path $installed 'zenz.gguf') 'HardLink'
 $settings = Join-Path $installed 'settings.json'
 # A staged package has no settings.json; the installer ships the repository default.
 if (!(Test-Path -LiteralPath $settings)) { $settings = Join-Path $repo 'settings.json' }
@@ -63,7 +68,8 @@ $server = $null
 try {
     $env:APPDATA = $profile
     $env:AZOOKEY_INSTANCE = 'inference-' + $Label + '-' + $Backend
-    $env:AZOOKEY_QUALITY_SET = $QualitySet
+    # ValidateSet accepts any case, but the benchmark matches lowercase names.
+    $env:AZOOKEY_QUALITY_SET = $QualitySet.ToLowerInvariant()
     # A fresh DLL links against the repository's llama.lib, so pair it with the matching llama.dll.
     $llamaRoot = if ($SwiftDll) { $repo } else { $installed }
     $env:PATH = (Join-Path $llamaRoot ('llama_' + $Backend)) + ';' + $originalPath
