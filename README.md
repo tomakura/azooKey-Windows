@@ -10,10 +10,13 @@
 
 更新後は、作業を保存してWindowsからサインアウトし、再度サインインしてください。起動中のアプリやタスクバーには旧IMEが残ることがあり、設定画面からのエンジン再起動だけではIME本体を更新できません。
 
-# 最新の配布版: 0.1.0-alpha.13
+# 最新の配布版: 0.1.0-alpha.14
 
-[alpha.13のダウンロード](https://github.com/tomakura/azooKey-Windows/releases/tag/v0.1.0-alpha.13)
+[alpha.14のダウンロード](https://github.com/tomakura/azooKey-Windows/releases/tag/v0.1.0-alpha.14)
 
+- 候補 UI（`ui.exe`）をリリース時に Windows GUI サブシステム化し、不要なコマンドプロンプトが常駐する不具合を修正しました。
+- 変換エンジン再起動時の `"Restart mutex poisoned"` エラー（標準出力パイプ切断時のパニック）を修正しました。
+- `launcher.exe` を常駐スーパーバイザー化し、`azookey-server.exe` や `ui.exe` が異常終了した際に指数バックオフ付きで自動再起動するようにしました（設定画面からの再起動時は後継プロセスへ追従します）。
 - 候補 UI（`ui.exe`）の WebView2 データ保存先を `%LOCALAPPDATA%\Azookey\WebView2` に明示指定し、`C:\Program Files\Azookey` 配下での起動失敗を修正しました。
 - CUDA バックエンド用の CUDA 12.4 ランタイム DLL（`cublas64_12.dll` / `cublasLt64_12.dll` / `cudart64_12.dll`）を配布パッケージへ同梱し、CUDA 12 Toolkit 未導入環境でも動作するようにしました。
 
