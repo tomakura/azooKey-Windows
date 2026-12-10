@@ -176,7 +176,7 @@ const CANDIDATE_HTML_HEAD: &str = r##"<!DOCTYPE html>
                         justify-content: space-between;
                         align-items: center;
                         margin-top: 3px;
-                        padding: 4px 6px 1px 6px;
+                        padding: 4px 2px 1px 2px;
                         border-top: 1px solid #E4E4E4;
                         font-size: 0.75rem;
                         user-select: none;
