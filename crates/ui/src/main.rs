@@ -1,7 +1,6 @@
 // The launcher starts ui.exe via ShellExecuteEx for UIAccess, so release builds must not open a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::cmp::max;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +9,7 @@ use anyhow::Context as _;
 use azookey_server::TonicNamedPipeServer;
 use ipc::{WindowAction, WindowController, WindowService};
 use shared::proto::window_service_server::WindowServiceServer;
-use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::platform::windows::{EventLoopBuilderExtWindows, WindowExtWindows};
 use tao::{
     event::{Event, StartCause, WindowEvent},
@@ -35,10 +34,23 @@ pub mod ipc;
 pub mod uiaccess;
 pub mod utils;
 
+const WORK_AREA_HORIZONTAL_MARGIN: f64 = 24.0;
+const LIST_MIN_WIDTH: f64 = 120.0;
+const LIST_MAX_WIDTH: f64 = 380.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateMode {
+    List,
+    Tree,
+}
+
 #[derive(Debug)]
 pub enum UserEvent {
-    UpdateHeight(i32),
-    UpdateSize(f64, f64),
+    UpdateSize {
+        mode: CandidateMode,
+        width: f64,
+        height: f64,
+    },
     UpdateCandidates(String),
     UpdateTree(String),
     UpdateSelection(i32),
@@ -98,23 +110,14 @@ async fn main() -> anyhow::Result<()> {
         .with_devtools(true)
         .with_ipc_handler(move |message| {
             if let Ok(message) = serde_json::from_str::<serde_json::Value>(message.body()) {
-                if let Some(type_value) = message.get("type") {
-                    // The tree reports its measured size; the list only its fixed height.
-                    if type_value == "resize" {
-                        if let (Some(width), Some(height)) = (
-                            message.get("width").and_then(|width| width.as_f64()),
-                            message.get("height").and_then(|height| height.as_f64()),
-                        ) {
-                            proxy_clone
-                                .send_event(UserEvent::UpdateSize(width, height))
-                                .unwrap();
-                        } else if let Some(height) = message.get("height") {
-                            let height = height.as_f64().unwrap_or(0.0);
-                            proxy_clone
-                                .send_event(UserEvent::UpdateHeight(height as i32))
-                                .unwrap();
-                        }
-                    }
+                if let Some((mode, width, height)) = parse_resize_event(&message) {
+                    proxy_clone
+                        .send_event(UserEvent::UpdateSize {
+                            mode,
+                            width,
+                            height,
+                        })
+                        .unwrap();
                 }
             }
         })
@@ -184,9 +187,8 @@ async fn main() -> anyhow::Result<()> {
     let mut has_candidates = false;
     // The page is built with the current theme already applied.
     let mut candidate_css = candidate::theme_css();
-    // The tree sizes the window to its content; the list keeps the height it measured at load.
-    let mut tree_mode = false;
-    let mut list_height = 0;
+    // Both list and tree modes report their measured logical size from WebView2.
+    let mut candidate_mode = CandidateMode::List;
     let mut last_position: Option<(i32, i32, i32, i32)> = None;
     event_loop.run(move |event, _, control_flow| {
         let _web_context = &web_context;
@@ -219,8 +221,13 @@ async fn main() -> anyhow::Result<()> {
                         .evaluate_script(&format!("{function}({candidates})"))
                         .unwrap();
                 }
-                UserEvent::UpdateSize(width, height) => {
-                    if !tree_mode {
+                UserEvent::UpdateSize {
+                    mode,
+                    width,
+                    height,
+                } => {
+                    // Drop delayed resize notifications from the previous mode after switching.
+                    if mode != candidate_mode {
                         return;
                     }
                     candidate_window.set_inner_size(LogicalSize::new(width, height));
@@ -249,10 +256,6 @@ async fn main() -> anyhow::Result<()> {
                     indicator_webview
                         .evaluate_script(&format!("updateInputMethod(\"{}\")", input_method))
                         .unwrap();
-                }
-                UserEvent::UpdateHeight(height) => {
-                    let width = candidate_window.inner_size().width as i32;
-                    candidate_window.set_inner_size(LogicalSize::new(width, height));
                 }
                 UserEvent::WindowAction(action) => {
                     match action {
@@ -360,20 +363,15 @@ async fn main() -> anyhow::Result<()> {
                                     },
                                 );
                             }
+                            let scale_factor = candidate_window.scale_factor();
                             if let Some(tree) = tree {
-                                if !tree_mode {
-                                    list_height = candidate_window.inner_size().height;
-                                    tree_mode = true;
-                                }
+                                candidate_mode = CandidateMode::Tree;
                                 // Long sentences scroll inside the work area instead of leaving it.
-                                let max_width = last_position
-                                    .map(|(top, left, bottom, right)| {
-                                        let work = work_area(top, left, bottom, right);
-                                        (work.right - work.left) as f64
-                                            / candidate_window.scale_factor()
-                                            - 24.0
-                                    })
-                                    .unwrap_or(0.0);
+                                let max_width = max_candidate_width(
+                                    last_position,
+                                    scale_factor,
+                                    CandidateMode::Tree,
+                                );
                                 let state = serde_json::json!({
                                     "tree": tree.tree,
                                     "activeClause": tree.active_clause,
@@ -387,31 +385,19 @@ async fn main() -> anyhow::Result<()> {
                                     .unwrap();
                                 return;
                             }
-                            let max_len = candidates
-                                .iter()
-                                .map(|candidate| {
-                                    candidate.text.chars().count()
-                                        + candidate.subtext.chars().count().min(12)
-                                })
-                                .max()
-                                .unwrap_or(0) as u32;
-
-                            let height = if std::mem::take(&mut tree_mode) {
-                                list_height
-                            } else {
-                                candidate_window.inner_size().height
-                            };
-                            candidate_window.set_inner_size(PhysicalSize::new(
-                                max(225, 120 + max_len * 18),
-                                height,
-                            ));
-
-                            let candidates = serde_json::to_string(&candidates)
-                                .context("Failed to serialize candidates")
-                                .unwrap();
+                            candidate_mode = CandidateMode::List;
+                            let max_width = max_candidate_width(
+                                last_position,
+                                scale_factor,
+                                CandidateMode::List,
+                            );
+                            let state = serde_json::json!({
+                                "items": candidates,
+                                "maxWidth": max_width,
+                            });
 
                             event_loop_proxy
-                                .send_event(UserEvent::UpdateCandidates(candidates))
+                                .send_event(UserEvent::UpdateCandidates(state.to_string()))
                                 .unwrap();
                         }
                         WindowAction::SetSelection { index } => {
@@ -454,6 +440,52 @@ async fn main() -> anyhow::Result<()> {
             _ => (),
         }
     });
+}
+
+fn parse_resize_event(message: &serde_json::Value) -> Option<(CandidateMode, f64, f64)> {
+    if message.get("type").and_then(|value| value.as_str()) != Some("resize") {
+        return None;
+    }
+    let mode = match message.get("mode").and_then(|value| value.as_str())? {
+        "list" => CandidateMode::List,
+        "tree" => CandidateMode::Tree,
+        _ => return None,
+    };
+    let width = message.get("width").and_then(|value| value.as_f64())?;
+    let height = message.get("height").and_then(|value| value.as_f64())?;
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some((mode, width, height))
+}
+
+fn compute_max_window_width(work_width_px: i32, scale_factor: f64, mode: CandidateMode) -> f64 {
+    if work_width_px <= 0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
+        return match mode {
+            CandidateMode::List => LIST_MAX_WIDTH,
+            CandidateMode::Tree => 0.0,
+        };
+    }
+    let available = (work_width_px as f64 / scale_factor - WORK_AREA_HORIZONTAL_MARGIN).max(0.0);
+    match mode {
+        CandidateMode::List => available.min(LIST_MAX_WIDTH).max(LIST_MIN_WIDTH.min(available)),
+        CandidateMode::Tree => available,
+    }
+}
+
+fn max_candidate_width(
+    last_position: Option<(i32, i32, i32, i32)>,
+    scale_factor: f64,
+    mode: CandidateMode,
+) -> f64 {
+    let Some((top, left, bottom, right)) = last_position else {
+        return match mode {
+            CandidateMode::List => LIST_MAX_WIDTH,
+            CandidateMode::Tree => 0.0,
+        };
+    };
+    let work = work_area(top, left, bottom, right);
+    compute_max_window_width(work.right - work.left, scale_factor, mode)
 }
 
 /// Ignore broken/detached stdio handles so GUI builds never panic on diagnostic logs.
@@ -511,6 +543,88 @@ mod tests {
         assert_eq!(
             webview_data_directory_from(None, None, PathBuf::from(r"C:\Temp")),
             PathBuf::from(r"C:\Temp\Azookey\WebView2")
+        );
+    }
+
+    #[test]
+    fn parse_resize_event_accepts_list_and_tree_modes() {
+        let list_msg = serde_json::json!({
+            "type": "resize",
+            "mode": "list",
+            "width": 168.0,
+            "height": 94.0
+        });
+        assert_eq!(
+            parse_resize_event(&list_msg),
+            Some((CandidateMode::List, 168.0, 94.0))
+        );
+
+        let tree_msg = serde_json::json!({
+            "type": "resize",
+            "mode": "tree",
+            "width": 420.0,
+            "height": 180.0
+        });
+        assert_eq!(
+            parse_resize_event(&tree_msg),
+            Some((CandidateMode::Tree, 420.0, 180.0))
+        );
+    }
+
+    #[test]
+    fn parse_resize_event_rejects_invalid_or_non_positive_payloads() {
+        let invalid_cases = [
+            serde_json::json!({"type": "other", "mode": "list", "width": 150.0, "height": 80.0}),
+            serde_json::json!({"type": "resize", "width": 150.0, "height": 80.0}),
+            serde_json::json!({"type": "resize", "mode": "unknown", "width": 150.0, "height": 80.0}),
+            serde_json::json!({"type": "resize", "mode": "list", "width": 0.0, "height": 80.0}),
+            serde_json::json!({"type": "resize", "mode": "list", "width": 150.0, "height": -1.0}),
+            serde_json::json!({"type": "resize", "mode": "list", "width": "150", "height": 80.0}),
+        ];
+        for case in invalid_cases {
+            assert_eq!(parse_resize_event(&case), None, "unexpectedly parsed: {case}");
+        }
+    }
+
+    #[test]
+    fn compute_max_window_width_respects_dpi_and_mode_bounds() {
+        assert_eq!(
+            compute_max_window_width(1920, 1.0, CandidateMode::List),
+            LIST_MAX_WIDTH
+        );
+        assert_eq!(
+            compute_max_window_width(1920, 1.0, CandidateMode::Tree),
+            1896.0
+        );
+        assert_eq!(
+            compute_max_window_width(1920, 1.5, CandidateMode::List),
+            LIST_MAX_WIDTH
+        );
+        assert_eq!(
+            compute_max_window_width(1920, 1.5, CandidateMode::Tree),
+            1256.0
+        );
+        // Narrow work area caps list width below LIST_MAX_WIDTH without overflowing.
+        assert_eq!(
+            compute_max_window_width(300, 1.0, CandidateMode::List),
+            276.0
+        );
+        assert_eq!(
+            compute_max_window_width(100, 1.0, CandidateMode::List),
+            76.0
+        );
+        // Invalid monitor dimensions or scale fall back cleanly.
+        assert_eq!(
+            compute_max_window_width(0, 1.0, CandidateMode::List),
+            LIST_MAX_WIDTH
+        );
+        assert_eq!(
+            compute_max_window_width(1920, 0.0, CandidateMode::Tree),
+            0.0
+        );
+        assert_eq!(
+            compute_max_window_width(1920, f64::NAN, CandidateMode::List),
+            LIST_MAX_WIDTH
         );
     }
 }

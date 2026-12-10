@@ -1,5 +1,6 @@
 use anyhow::{Context as _, Result};
 use tao::{
+    dpi::LogicalSize,
     event_loop::EventLoop,
     platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
     window::{Window, WindowBuilder},
@@ -19,6 +20,8 @@ pub fn create_candidate_window(event_loop: &EventLoop<UserEvent>) -> Result<Wind
     let window = WindowBuilder::new()
         .with_decorations(false)
         .with_title("CandidateList")
+        // Avoid tao's 800x600 default before the first content measurement arrives.
+        .with_inner_size(LogicalSize::new(140.0, 60.0))
         .with_focused(false)
         .with_visible(false)
         .with_undecorated_shadow(false)
@@ -74,7 +77,7 @@ pub fn theme_css() -> String {
     }
 }
 
-const CANDIDATE_HTML_HEAD: &str = r##"
+const CANDIDATE_HTML_HEAD: &str = r##"<!DOCTYPE html>
         <html>
             <head>
                 <style>
@@ -83,24 +86,25 @@ const CANDIDATE_HTML_HEAD: &str = r##"
                     }
                     body {
                         margin: 0;
-                        padding: 7px;
-                        filter: drop-shadow(3px 3px 3px rgba(0, 0, 0, 0.1));
+                        padding: 5px;
+                        overflow: hidden;
+                        filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.12));
                     }
                     main {
-                        width: 100%;
-                        height: 100%;
-                        padding: 8px;
+                        display: inline-flex;
+                        flex-direction: column;
+                        width: max-content;
+                        min-width: 120px;
+                        max-width: 380px;
+                        padding: 4px;
                         border: 1px solid #E4E4E4;
-                        border-radius: 10px;
+                        border-radius: 8px;
                         background-color: #FFFFFF;
                         box-sizing: border-box;
-                        display: flex;
-                        flex-direction: column;
                     }
                     ol {
                         margin: 0;
                         padding: 0;
-                        flex: 1;
                         overflow-y: auto;
                         scroll-snap-type: y proximity;
                         list-style-position: inside;
@@ -108,8 +112,13 @@ const CANDIDATE_HTML_HEAD: &str = r##"
                         user-select: none;
                         cursor: pointer;
 
+                        &.scrollable {
+                            /* Reserve scrollbar + breathing room so max-content does not clip text. */
+                            padding-right: 7px;
+                        }
+
                         &::-webkit-scrollbar {
-                            width: 5px;
+                            width: 4px;
                         }
 
                         &::-webkit-scrollbar-thumb {
@@ -118,26 +127,27 @@ const CANDIDATE_HTML_HEAD: &str = r##"
                         }
                     }
                     li {
-                        padding: 0.5rem;
-                        font-size: 0.9rem;
+                        padding: 3px 8px 3px 6px;
+                        font-size: 0.875rem;
+                        line-height: 1.35;
                         display: flex;
                         align-items: center;
-                        gap: 0.5rem;
+                        gap: 6px;
+                        border-radius: 4px;
                         scroll-snap-align: start;
 
                         &::before {
                             content: attr(data-shortcut);
                             color: #636363;
                             font-weight: bold;
-                            font-size: 0.75rem;
-                            margin: 0 0.75rem 0 2;
-                            width: 0.75rem;
+                            font-size: 0.72rem;
+                            width: 0.85rem;
+                            flex-shrink: 0;
+                            text-align: center;
                         }
 
                         &[data-selected] {
                             background-color: #D4F0FF;
-                            border-radius: 3px;
-                            margin-right: 5px;
                             outline: 1px solid #2CB5FF;
                             outline-offset: -1px;
                         }
@@ -151,19 +161,24 @@ const CANDIDATE_HTML_HEAD: &str = r##"
                     }
                     .candidate-subtext {
                         color: #757575;
-                        font-size: 0.78rem;
-                        min-width: 0;
+                        font-size: 0.75rem;
+                        flex-shrink: 0;
+                        max-width: 12em;
                         overflow: hidden;
                         text-overflow: ellipsis;
                         white-space: nowrap;
+                    }
+                    .candidate-subtext:empty {
+                        display: none;
                     }
                     footer {
                         display: flex;
                         justify-content: space-between;
                         align-items: center;
-                        padding: 8 10 5 10;
+                        margin-top: 3px;
+                        padding: 4px 6px 1px 6px;
                         border-top: 1px solid #E4E4E4;
-                        font-size: 0.8rem;
+                        font-size: 0.75rem;
                         user-select: none;
                     }
 
@@ -504,14 +519,50 @@ const CANDIDATE_HTML_TAIL: &str = r##"
                             const body = window.getComputedStyle(document.body);
                             window.ipc.postMessage(JSON.stringify({
                                 type: 'resize',
+                                mode: 'tree',
                                 width: Math.ceil(rect.width + parseFloat(body.paddingLeft) + parseFloat(body.paddingRight)),
                                 height: Math.ceil(rect.height + parseFloat(body.paddingTop) + parseFloat(body.paddingBottom))
                             }));
                         });
                     }
 
-                    function updateCandidates(candidates) {
+                    const MAX_VISIBLE_LIST_ITEMS = 5;
+
+                    function measureAndResizeList() {
+                        const candidateList = document.getElementById('candidate-list');
+                        if (!candidateList.children.length) {
+                            return;
+                        }
+
+                        const scrollable = candidateList.children.length > MAX_VISIBLE_LIST_ITEMS;
+                        candidateList.classList.toggle('scrollable', scrollable);
+                        const itemHeight = candidateList.children[0].getBoundingClientRect().height;
+                        candidateList.style.maxHeight = scrollable
+                            ? Math.ceil(itemHeight * MAX_VISIBLE_LIST_ITEMS) + 'px'
+                            : '';
+
+                        const main = document.querySelector('main');
+                        const rect = main.getBoundingClientRect();
+                        const body = window.getComputedStyle(document.body);
+                        window.ipc.postMessage(JSON.stringify({
+                            type: 'resize',
+                            mode: 'list',
+                            width: Math.ceil(rect.width + parseFloat(body.paddingLeft) + parseFloat(body.paddingRight)),
+                            height: Math.ceil(rect.height + parseFloat(body.paddingTop) + parseFloat(body.paddingBottom))
+                        }));
+                    }
+
+                    function updateCandidates(payload) {
                         setMode('list');
+                        const isState = payload && !Array.isArray(payload);
+                        const candidates = isState ? (payload.items || []) : (payload || []);
+                        const main = document.querySelector('main');
+                        if (isState && payload.maxWidth > 0) {
+                            main.style.maxWidth = payload.maxWidth + 'px';
+                        } else {
+                            main.style.maxWidth = '';
+                        }
+
                         const candidateList = document.getElementById('candidate-list');
 
                         const existingItems = Array.from(candidateList.children);
@@ -541,6 +592,8 @@ const CANDIDATE_HTML_TAIL: &str = r##"
                         while (existingItems.length > candidates.length) {
                             candidateList.removeChild(existingItems.pop());
                         }
+
+                        measureAndResizeList();
                     }
 
                     function updateSelection(index) {
@@ -562,9 +615,7 @@ const CANDIDATE_HTML_TAIL: &str = r##"
 
                         candidateList.children[index].setAttribute('data-selected', '');
 
-                        const itemHeight = candidateList.children[0].offsetHeight;
-
-                        const groupSize = 5;
+                        const groupSize = MAX_VISIBLE_LIST_ITEMS;
                         const groupIndex = Math.floor(index / groupSize);
                         const scrollToIndex = groupIndex * groupSize;
 
@@ -582,52 +633,15 @@ const CANDIDATE_HTML_TAIL: &str = r##"
                             elementRect.bottom <= containerRect.bottom
                         );
                     }
-
-                    function adjustWindowSize() {
-                        const candidateList = document.getElementById('candidate-list');
-
-                        candidateList.innerHTML = '';
-
-                        for (let i = 0; i < 5; i++) {
-                            const li = document.createElement('li');
-                            li.textContent = `Item ${i+1}`;
-                            candidateList.appendChild(li);
-                        }
-
-                        const footer = document.querySelector('footer');
-                        const main = document.querySelector('main');
-                        const body = document.body;
-
-                        const itemHeight = candidateList.children[0].offsetHeight;
-                        const candidateListHeight = itemHeight * 5;
-                        const footerHeight = footer.offsetHeight;
-                        const mainPadding = parseInt(window.getComputedStyle(main).paddingTop) +
-                                           parseInt(window.getComputedStyle(main).paddingBottom);
-                        const bodyPadding = parseInt(window.getComputedStyle(body).paddingTop) +
-                                          parseInt(window.getComputedStyle(body).paddingBottom);
-
-                        const totalHeight = candidateListHeight + footerHeight + mainPadding + bodyPadding;
-
-                        candidateList.innerHTML = '';
-
-                        window.ipc.postMessage(JSON.stringify({
-                            type: 'resize',
-                            height: totalHeight
-                        }));
-                    }
-
-                    window.addEventListener('DOMContentLoaded', () => {
-                        setTimeout(adjustWindowSize, 50);
-                    });
                 </script>
             </head>
-            <body style="margin: 0;">
+            <body>
                 <div id="tree"></div>
                 <main>
                     <ol id="candidate-list">
                     </ol>
                     <footer>
-                        <svg width="20" height="14" viewBox="0 0 22 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <svg width="16" height="11" viewBox="0 0 22 16" fill="none" xmlns="http://www.w3.org/2000/svg">
                             <path d="M3.5 8C4.59202 9.04403 7.54398 10.3978 13.5068 9.93754M1.25349 5.39919C2.77722 0.413397 8.08911 0.79692 10.9673 1.24436C14.2687 1.71311 20.8969 3.82675 20.9985 8.53129C21.1255 14.412 13.1894 15.3069 10.0784 14.9233C6.96748 14.5398 -0.46071 13.0696 1.25349 5.39919Z" stroke="#838384" stroke-width="1.5" stroke-linecap="round"/>
                         </svg>
                     </footer>
@@ -641,4 +655,20 @@ pub fn create_candidate_webview<'a>(web_context: &'a mut WebContext) -> Result<W
         .with_transparent(true)
         .with_html(html);
     Ok(webview_builder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_html_uses_standards_mode_and_content_measured_list_layout() {
+        let html = build_candidate_html();
+        assert!(html.starts_with("<!DOCTYPE html>"));
+        assert!(html.contains(".candidate-subtext:empty"));
+        assert!(html.contains("function measureAndResizeList()"));
+        assert!(html.contains("mode: 'list'"));
+        assert!(html.contains("mode: 'tree'"));
+        assert!(!html.contains("function adjustWindowSize()"));
+    }
 }
